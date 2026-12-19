@@ -19,7 +19,37 @@ app = Flask(__name__)
 app.secret_key = APP_SECRET
 client = None
 client_lock = threading.Lock()
+_loop = None
+_loop_thread = None
+_loop_ready = threading.Event()
+_loop_lock = threading.Lock()
 status = {"connected": False, "phone": "", "last_error": ""}
+
+
+def _start_event_loop():
+    """Run one persistent asyncio loop for Telethon in a dedicated thread."""
+    global _loop
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    _loop = loop
+    _loop_ready.set()
+    loop.run_forever()
+
+
+def _get_event_loop():
+    global _loop_thread
+    with _loop_lock:
+        if _loop_thread is None or not _loop_thread.is_alive():
+            _loop_ready.clear()
+            _loop_thread = threading.Thread(
+                target=_start_event_loop,
+                name="telethon-event-loop",
+                daemon=True,
+            )
+            _loop_thread.start()
+    if not _loop_ready.wait(timeout=10):
+        raise RuntimeError("Không thể khởi tạo Event Loop cho Telegram.")
+    return _loop
 
 
 def db():
@@ -58,7 +88,10 @@ def record(chat, result, detail):
 
 
 def run_async(coro):
-    return asyncio.run(coro)
+    """Submit Telethon coroutines to the same persistent loop from any Flask thread."""
+    loop = _get_event_loop()
+    future = asyncio.run_coroutine_threadsafe(coro, loop)
+    return future.result(timeout=180)
 
 
 def require_login(fn):
@@ -74,8 +107,18 @@ def get_client():
     global client
     if not API_ID or not API_HASH:
         raise RuntimeError("Thiếu TELEGRAM_API_ID hoặc TELEGRAM_API_HASH trong Environment Variables.")
-    if client is None:
-        client = TelegramClient(SESSION_FILE, API_ID, API_HASH)
+    with client_lock:
+        if client is None:
+            async def create_client():
+                # Construct Telethon while the dedicated loop is running so
+                # the client is bound to that loop for its entire lifetime.
+                return TelegramClient(
+                    SESSION_FILE,
+                    API_ID,
+                    API_HASH,
+                    loop=asyncio.get_running_loop(),
+                )
+            client = run_async(create_client())
     return client
 
 
