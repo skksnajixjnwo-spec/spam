@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Telegram Notice Control</title><link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}"></head>
+<body><div class="glow g1"></div><div class="glow g2"></div><main class="wrap">
+<header><div class="brand"><span class="logo">T</span><div><b>TELEGRAM</b><small>NOTICE CONTROL</small></div></div><a class="logout" href="{{ url_for('logout') }}">Đăng xuất</a></header>
+{% with messages = get_flashed_messages(with_categories=true) %}{% if messages %}<section class="alerts">{% for category,message in messages %}<div class="alert {{ category }}">{{ message }}</div>{% endfor %}</section>{% endif %}{% endwith %}
+{% block body %}{% endblock %}
+<footer>Chỉ gửi thông báo đến nhóm đã cho phép nhận tin.</footer></main></body></html>
