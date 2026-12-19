@@ -9,7 +9,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from functools import wraps
 
-from flask import Flask, render_template, request, redirect, url_for, flash, session
+from flask import Flask, render_template, request, redirect, url_for, flash, session, jsonify
 from telethon import TelegramClient
 from telethon.errors import SessionPasswordNeededError, FloodWaitError, RPCError, PhoneCodeExpiredError
 
@@ -537,6 +537,19 @@ def schedule_send():
         except Exception as e:
             flash(f"Không tạo được lịch: {e}", "error")
     return redirect(url_for("index"))
+
+
+@app.route("/schedule/status", methods=["GET"])
+@require_login
+def schedule_status():
+    with db() as c:
+        rows = c.execute(
+            "SELECT id, remaining, state FROM scheduled_jobs ORDER BY id DESC LIMIT 20"
+        ).fetchall()
+    return jsonify([
+        {"id": row["id"], "remaining": row["remaining"], "state": row["state"]}
+        for row in rows
+    ])
 
 
 @app.route("/schedule/<int:job_id>/stop", methods=["POST"])
