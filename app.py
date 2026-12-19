@@ -45,6 +45,11 @@ def init_db():
             created_at TEXT NOT NULL
         )""")
 
+# Gunicorn imports this module instead of running it as __main__.
+# Initialize the SQLite schema during application startup so routes never
+# query tables that have not yet been created.
+init_db()
+
 
 def record(chat, result, detail):
     with db() as c:
@@ -260,5 +265,4 @@ def folder_link():
 
 
 if __name__ == "__main__":
-    init_db()
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", "5000")))
