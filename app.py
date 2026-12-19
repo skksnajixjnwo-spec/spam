@@ -148,10 +148,25 @@ def logout():
 @require_login
 def index():
     with db() as c:
-        destinations = c.execute("SELECT * FROM destinations ORDER BY id DESC").fetchall()
+        destinations = c.execute("SELECT * FROM destinations WHERE consent=1 ORDER BY id DESC").fetchall()
         logs = c.execute("SELECT * FROM logs ORDER BY id DESC LIMIT 30").fetchall()
+    telegram_groups = []
+    if status.get("connected"):
+        try:
+            tg = get_client()
+            async def load_groups():
+                await tg.connect()
+                if not await tg.is_user_authorized():
+                    return []
+                dialogs = await tg.get_dialogs(limit=500)
+                return [{"id": str(d.id), "title": d.title or str(d.id)}
+                        for d in dialogs if d.is_group]
+            telegram_groups = run_async(load_groups())
+        except Exception as e:
+            status["last_error"] = str(e)
     return render_template("index.html", destinations=destinations, logs=logs,
-                           status=status, configured=bool(API_ID and API_HASH))
+                           telegram_groups=telegram_groups, configured=bool(API_ID and API_HASH),
+                           status=status)
 
 
 @app.route("/telegram/send-code", methods=["POST"])
@@ -286,13 +301,16 @@ def delete_destination(item_id):
 @require_login
 def send():
     message = request.form.get("message", "").strip()
+    selected_ids = list(dict.fromkeys(request.form.getlist("target_ids")))
+    confirmed = request.form.get("confirm_permission") == "yes"
     if not message:
         flash("Nội dung thông báo đang trống.", "error")
         return redirect(url_for("index"))
-    with db() as c:
-        targets = c.execute("SELECT chat FROM destinations WHERE consent=1 ORDER BY id").fetchall()
-    if not targets:
-        flash("Chưa có nhóm được phép nhận thông báo.", "error")
+    if not selected_ids:
+        flash("Hãy chọn ít nhất một nhóm trong phần soạn thông báo.", "error")
+        return redirect(url_for("index"))
+    if not confirmed:
+        flash("Hãy xác nhận bạn quản lý nhóm hoặc được phép gửi thông báo đến các nhóm đã chọn.", "error")
         return redirect(url_for("index"))
     try:
         tg = get_client()
@@ -300,27 +318,30 @@ def send():
             await tg.connect()
             if not await tg.is_user_authorized():
                 raise RuntimeError("Phiên Telegram chưa đăng nhập. Hãy xác minh tài khoản trước.")
+            dialogs = await tg.get_dialogs(limit=500)
+            groups = {str(d.id): d for d in dialogs if d.is_group}
+            if any(chat not in groups for chat in selected_ids):
+                raise RuntimeError("Có nhóm không thuộc danh sách nhóm hiện tại của tài khoản. Hãy tải lại trang.")
             sent = 0
-            for row in targets:
-                chat = row["chat"]
+            for chat in selected_ids:
+                dialog = groups[chat]
                 try:
-                    await tg.send_message(chat, message)
-                    record(chat, "Đã gửi", "Thông báo gửi thành công.")
+                    await tg.send_message(dialog.entity, message)
+                    record(dialog.title or chat, "Đã gửi", "Thông báo gửi thành công.")
                     sent += 1
                 except FloodWaitError as e:
-                    record(chat, "Tạm dừng", f"Telegram yêu cầu chờ {e.seconds} giây.")
+                    record(dialog.title or chat, "Tạm dừng", f"Telegram yêu cầu chờ {e.seconds} giây.")
                     raise RuntimeError(f"Telegram yêu cầu dừng gửi và chờ {e.seconds} giây.")
                 except RPCError as e:
-                    record(chat, "Lỗi", str(e))
+                    record(dialog.title or chat, "Lỗi", str(e))
                 except Exception as e:
-                    record(chat, "Lỗi", str(e))
+                    record(dialog.title or chat, "Lỗi", str(e))
             return sent
         sent = run_async(task())
-        flash(f"Đã gửi thông báo đến {sent}/{len(targets)} nhóm trong danh sách được phép.", "success")
+        flash(f"Đã gửi thông báo đến {sent}/{len(selected_ids)} nhóm bạn chọn.", "success")
     except Exception as e:
         flash(f"Không thể gửi: {e}", "error")
     return redirect(url_for("index"))
-
 
 @app.route("/folder-link", methods=["POST"])
 @require_login
