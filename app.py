@@ -147,6 +147,12 @@ def scheduler_loop():
                         except FloodWaitError as e:
                             record(dialog.title or chat, "Tạm dừng lịch", f"Telegram yêu cầu chờ {e.seconds} giây.")
                             raise RuntimeError(f"Telegram yêu cầu chờ {e.seconds} giây; lịch đã tạm dừng.")
+                        except RPCError as e:
+                            error_text = str(e).lower()
+                            if any(term in error_text for term in ("banned from sending messages in supergroups/channels", "chat_write_forbidden", "user_banned_in_channel", "you can't write in this chat")):
+                                revoke_destination(chat, dialog.title or chat, "Telegram từ chối quyền gửi; website tự bỏ quyền cho phép nhóm này.")
+                                raise RuntimeError(f"Telegram không cho phép gửi trong nhóm {dialog.title or chat}; đã tự bỏ quyền nhóm và tạm dừng lịch.")
+                            raise
                     return sent
                 sent = run_async(deliver_batch())
                 with db() as c:
@@ -195,6 +201,43 @@ def daily_sent_count():
 def ensure_daily_capacity():
     if daily_sent_count() >= 1000:
         raise RuntimeError("Đã đạt giới hạn 1.000 tin nhắn trong 24 giờ. Lịch sẽ tạm dừng.")
+
+
+
+async def inspect_send_permission(tg, dialog):
+    """Return True/False/None (allowed/denied/unknown) without sending a test message."""
+    try:
+        permissions = await tg.get_permissions(dialog.entity, "me")
+        if getattr(permissions, "is_creator", False):
+            return True
+        if getattr(dialog.entity, "broadcast", False):
+            rights = getattr(permissions, "admin_rights", None)
+            return bool(getattr(rights, "post_messages", False)) if getattr(permissions, "is_admin", False) else False
+        if getattr(permissions, "is_admin", False):
+            rights = getattr(permissions, "admin_rights", None)
+            if rights is not None and getattr(rights, "ban_users", False) is not None:
+                # Admin status alone does not guarantee permission to post.
+                return bool(getattr(permissions, "send_messages", True))
+        allowed = getattr(permissions, "send_messages", None)
+        return bool(allowed) if allowed is not None else None
+    except RPCError as e:
+        error = str(e).lower()
+        if any(term in error for term in ("chat_write_forbidden", "user_banned_in_channel", "banned from sending messages")):
+            return False
+        return None
+    except Exception:
+        return None
+
+
+def revoke_destination(chat, label, detail):
+    with db() as c:
+        changed = c.execute(
+            "UPDATE destinations SET consent=0 WHERE chat=? AND consent=1",
+            (str(chat),)
+        ).rowcount
+    if changed:
+        record(label or str(chat), "Đã thu hồi quyền gửi", detail)
+    return bool(changed)
 
 
 def run_async(coro):
@@ -386,6 +429,43 @@ def disconnect():
     return redirect(url_for("index"))
 
 
+@app.route("/destinations/check-permissions", methods=["POST"])
+@require_login
+def check_destination_permissions():
+    try:
+        tg = get_client()
+        async def check_all():
+            await tg.connect()
+            if not await tg.is_user_authorized():
+                raise RuntimeError("Hãy đăng nhập Telegram trước khi kiểm tra.")
+            dialogs = await tg.get_dialogs(limit=500)
+            groups = {str(d.id): d for d in dialogs if d.is_group}
+            with db() as c:
+                rows = c.execute("SELECT chat,label FROM destinations WHERE consent=1").fetchall()
+            checked = denied = unknown = 0
+            for row in rows:
+                chat = str(row["chat"])
+                dialog = groups.get(chat)
+                if dialog is None:
+                    if revoke_destination(chat, row["label"], "Nhóm không còn trong danh sách tài khoản Telegram; website tự bỏ quyền cho phép."):
+                        denied += 1
+                    checked += 1
+                    continue
+                allowed = await inspect_send_permission(tg, dialog)
+                checked += 1
+                if allowed is False:
+                    if revoke_destination(chat, dialog.title or row["label"], "Kiểm tra quyền Telegram cho thấy tài khoản không được phép gửi; website tự bỏ quyền cho phép nhóm này."):
+                        denied += 1
+                elif allowed is None:
+                    unknown += 1
+            return checked, denied, unknown
+        checked, denied, unknown = run_async(check_all())
+        flash(f"Đã kiểm tra {checked} nhóm. Tự bỏ quyền {denied} nhóm không có quyền gửi. Chưa xác định được quyền của {unknown} nhóm; các nhóm này được giữ nguyên để tránh gỡ nhầm.", "success")
+    except Exception as e:
+        flash(f"Không kiểm tra được quyền gửi: {e}", "error")
+    return redirect(url_for("index"))
+
+
 @app.route("/destinations/add", methods=["POST"])
 @require_login
 def add_destination():
@@ -489,7 +569,11 @@ def send():
                     record(dialog.title or chat, "Tạm dừng", f"Telegram yêu cầu chờ {e.seconds} giây.")
                     raise RuntimeError(f"Telegram yêu cầu dừng gửi và chờ {e.seconds} giây.")
                 except RPCError as e:
-                    record(dialog.title or chat, "Lỗi", str(e))
+                    error_text = str(e).lower()
+                    if any(term in error_text for term in ("banned from sending messages in supergroups/channels", "chat_write_forbidden", "user_banned_in_channel", "you can't write in this chat")):
+                        revoke_destination(chat, dialog.title or chat, "Telegram từ chối quyền gửi; website tự bỏ quyền cho phép nhóm này.")
+                    else:
+                        record(dialog.title or chat, "Lỗi", str(e))
                 except Exception as e:
                     record(dialog.title or chat, "Lỗi", str(e))
             return sent
