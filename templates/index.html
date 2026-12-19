@@ -20,7 +20,8 @@
 </div>
 <label class="check permission"><input type="checkbox" name="confirm_permission" value="yes" required><span>Tôi quản lý các nhóm đã chọn hoặc đã được phép gửi thông báo tại đó.</span></label>
 <p class="hint">Chỉ gửi đến nhóm bạn chọn và có quyền gửi. Website không tự tham gia nhóm, không gửi lặp vô hạn và sẽ dừng nếu Telegram yêu cầu chờ.</p>
-<button {% if not status.connected or not telegram_groups %}disabled{% endif %}>GỬI ĐẾN NHÓM ĐÃ CHỌN</button></form></section>
+<div class="schedule-fields"><label>Số lượt gửi (tối đa 20)</label><input type="number" name="repeat_count" min="1" max="20" value="1"><label>Khoảng cách giữa các lượt (phút, tối thiểu 60)</label><input type="number" name="interval_minutes" min="60" max="10080" value="60"><p class="hint">Lượt đầu chạy ngay khi dịch vụ thức; các lượt sau cách nhau theo số phút đã đặt. Trên Render miễn phí, lịch có thể bị trễ khi dịch vụ ngủ.</p></div>
+<div class="button-row"><button {% if not status.connected or not telegram_groups %}disabled{% endif %}>GỬI MỘT LẦN</button><button class="secondary" formaction="{{ url_for('schedule_send') }}" {% if not status.connected or not telegram_groups %}disabled{% endif %}>TẠO LỊCH GỬI</button></div></form></section>
 </div>
 <section class="panel logpanel"><div class="panelhead"><div><div class="eyebrow">05 / ACTIVITY</div><h2>Nhật ký gửi</h2></div></div><div class="items">{% for l in logs %}<div class="item"><div><b>{{ l.chat }} · {{ l.result }}</b><small>{{ l.detail }}</small></div><time>{{ l.created_at }}</time></div>{% else %}<p class="hint">Chưa có hoạt động.</p>{% endfor %}</div></section>
 {% endblock %}
