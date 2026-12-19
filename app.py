@@ -57,12 +57,21 @@ def _get_event_loop():
 
 
 def db():
-    conn = sqlite3.connect(DB)
+    # Wait for concurrent SQLite writers instead of failing immediately.
+    conn = sqlite3.connect(DB, timeout=30, check_same_thread=True)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=30000")
+    conn.execute("PRAGMA synchronous=NORMAL")
     return conn
 
 
 def init_db():
+    # WAL allows readers to continue while a writer commits, reducing
+    # 'database is locked' errors under concurrent web/scheduler activity.
+    with sqlite3.connect(DB, timeout=30) as setup:
+        setup.execute("PRAGMA busy_timeout=30000")
+        setup.execute("PRAGMA journal_mode=WAL")
+        setup.execute("PRAGMA synchronous=NORMAL")
     with db() as c:
         c.execute("""CREATE TABLE IF NOT EXISTS destinations(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
