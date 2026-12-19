@@ -1,0 +1,264 @@
+import os
+import asyncio
+import threading
+import sqlite3
+from datetime import datetime
+from functools import wraps
+
+from flask import Flask, render_template, request, redirect, url_for, flash, session
+from telethon import TelegramClient
+from telethon.errors import SessionPasswordNeededError, FloodWaitError, RPCError
+
+APP_SECRET = os.environ.get("APP_SECRET", "change-this-before-deploying")
+API_ID = int(os.environ.get("TELEGRAM_API_ID", "0") or 0)
+API_HASH = os.environ.get("TELEGRAM_API_HASH", "")
+SESSION_FILE = os.environ.get("TELEGRAM_SESSION", "telegram_user")
+DB = os.environ.get("DATABASE_PATH", "app.db")
+
+app = Flask(__name__)
+app.secret_key = APP_SECRET
+client = None
+client_lock = threading.Lock()
+status = {"connected": False, "phone": "", "last_error": ""}
+
+
+def db():
+    conn = sqlite3.connect(DB)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    with db() as c:
+        c.execute("""CREATE TABLE IF NOT EXISTS destinations(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chat TEXT NOT NULL UNIQUE,
+            label TEXT NOT NULL,
+            consent INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS logs(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chat TEXT NOT NULL,
+            result TEXT NOT NULL,
+            detail TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )""")
+
+
+def record(chat, result, detail):
+    with db() as c:
+        c.execute("INSERT INTO logs(chat,result,detail,created_at) VALUES(?,?,?,?)",
+                  (chat, result, detail, datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+
+
+def run_async(coro):
+    return asyncio.run(coro)
+
+
+def require_login(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        if not session.get("web_login"):
+            return redirect(url_for("login"))
+        return fn(*args, **kwargs)
+    return wrapper
+
+
+def get_client():
+    global client
+    if not API_ID or not API_HASH:
+        raise RuntimeError("Thiếu TELEGRAM_API_ID hoặc TELEGRAM_API_HASH trong Environment Variables.")
+    if client is None:
+        client = TelegramClient(SESSION_FILE, API_ID, API_HASH)
+    return client
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        # Simple local dashboard password; set DASHBOARD_PASSWORD in environment.
+        expected = os.environ.get("DASHBOARD_PASSWORD", "")
+        if not expected:
+            flash("Chưa cấu hình DASHBOARD_PASSWORD trong Environment Variables.", "error")
+        elif request.form.get("password") == expected:
+            session["web_login"] = True
+            return redirect(url_for("index"))
+        else:
+            flash("Mật khẩu quản trị không đúng.", "error")
+    return render_template("login.html")
+
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
+
+
+@app.route("/")
+@require_login
+def index():
+    with db() as c:
+        destinations = c.execute("SELECT * FROM destinations ORDER BY id DESC").fetchall()
+        logs = c.execute("SELECT * FROM logs ORDER BY id DESC LIMIT 30").fetchall()
+    return render_template("index.html", destinations=destinations, logs=logs,
+                           status=status, configured=bool(API_ID and API_HASH))
+
+
+@app.route("/telegram/send-code", methods=["POST"])
+@require_login
+def send_code():
+    phone = request.form.get("phone", "").strip()
+    if not phone:
+        flash("Hãy nhập số điện thoại Telegram có mã quốc gia, ví dụ +84...", "error")
+        return redirect(url_for("index"))
+    try:
+        tg = get_client()
+        async def task():
+            await tg.connect()
+            return await tg.send_code_request(phone)
+        result = run_async(task())
+        session["pending_phone"] = phone
+        session["phone_code_hash"] = result.phone_code_hash
+        flash("Đã yêu cầu mã đăng nhập. Kiểm tra Telegram/SMS và nhập mã bên dưới.", "success")
+    except Exception as e:
+        flash(f"Không gửi được mã: {e}", "error")
+    return redirect(url_for("index"))
+
+
+@app.route("/telegram/verify", methods=["POST"])
+@require_login
+def verify():
+    phone = session.get("pending_phone")
+    code = request.form.get("code", "").strip()
+    password = request.form.get("twofa", "").strip()
+    if not phone or not code:
+        flash("Thiếu số điện thoại hoặc mã xác minh.", "error")
+        return redirect(url_for("index"))
+    try:
+        tg = get_client()
+        async def task():
+            await tg.connect()
+            try:
+                await tg.sign_in(phone=phone, code=code,
+                                 phone_code_hash=session.get("phone_code_hash"))
+            except SessionPasswordNeededError:
+                if not password:
+                    raise RuntimeError("Tài khoản bật xác minh hai bước. Hãy nhập mật khẩu 2FA.")
+                await tg.sign_in(password=password)
+            return await tg.get_me()
+        me = run_async(task())
+        status["connected"] = True
+        status["phone"] = phone
+        status["last_error"] = ""
+        session.pop("pending_phone", None)
+        session.pop("phone_code_hash", None)
+        flash(f"Đăng nhập Telegram thành công: @{me.username or me.first_name}.", "success")
+    except Exception as e:
+        status["last_error"] = str(e)
+        flash(f"Xác minh chưa thành công: {e}", "error")
+    return redirect(url_for("index"))
+
+
+@app.route("/telegram/disconnect", methods=["POST"])
+@require_login
+def disconnect():
+    global client
+    try:
+        if client:
+            run_async(client.disconnect())
+        client = None
+        status["connected"] = False
+        status["phone"] = ""
+        flash("Đã ngắt kết nối phiên Telegram khỏi ứng dụng.", "success")
+    except Exception as e:
+        flash(f"Lỗi ngắt kết nối: {e}", "error")
+    return redirect(url_for("index"))
+
+
+@app.route("/destinations/add", methods=["POST"])
+@require_login
+def add_destination():
+    chat = request.form.get("chat", "").strip()
+    label = request.form.get("label", "").strip() or chat
+    consent = 1 if request.form.get("consent") == "yes" else 0
+    if not chat:
+        flash("Hãy nhập username hoặc ID nhóm.", "error")
+    elif not consent:
+        flash("Chỉ thêm nhóm mà bạn quản lý hoặc đã được cho phép gửi thông báo.", "error")
+    else:
+        try:
+            with db() as c:
+                c.execute("INSERT INTO destinations(chat,label,consent,created_at) VALUES(?,?,?,?)",
+                          (chat, label, consent, datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+            flash("Đã thêm nhóm vào danh sách nhận thông báo.", "success")
+        except sqlite3.IntegrityError:
+            flash("Nhóm này đã có trong danh sách.", "error")
+    return redirect(url_for("index"))
+
+
+@app.route("/destinations/<int:item_id>/delete", methods=["POST"])
+@require_login
+def delete_destination(item_id):
+    with db() as c:
+        c.execute("DELETE FROM destinations WHERE id=?", (item_id,))
+    flash("Đã xóa nhóm khỏi danh sách.", "success")
+    return redirect(url_for("index"))
+
+
+@app.route("/send", methods=["POST"])
+@require_login
+def send():
+    message = request.form.get("message", "").strip()
+    if not message:
+        flash("Nội dung thông báo đang trống.", "error")
+        return redirect(url_for("index"))
+    with db() as c:
+        targets = c.execute("SELECT chat FROM destinations WHERE consent=1 ORDER BY id").fetchall()
+    if not targets:
+        flash("Chưa có nhóm được phép nhận thông báo.", "error")
+        return redirect(url_for("index"))
+    try:
+        tg = get_client()
+        async def task():
+            await tg.connect()
+            if not await tg.is_user_authorized():
+                raise RuntimeError("Phiên Telegram chưa đăng nhập. Hãy xác minh tài khoản trước.")
+            sent = 0
+            for row in targets:
+                chat = row["chat"]
+                try:
+                    await tg.send_message(chat, message)
+                    record(chat, "Đã gửi", "Thông báo gửi thành công.")
+                    sent += 1
+                except FloodWaitError as e:
+                    record(chat, "Tạm dừng", f"Telegram yêu cầu chờ {e.seconds} giây.")
+                    raise RuntimeError(f"Telegram yêu cầu dừng gửi và chờ {e.seconds} giây.")
+                except RPCError as e:
+                    record(chat, "Lỗi", str(e))
+                except Exception as e:
+                    record(chat, "Lỗi", str(e))
+            return sent
+        sent = run_async(task())
+        flash(f"Đã gửi thông báo đến {sent}/{len(targets)} nhóm trong danh sách được phép.", "success")
+    except Exception as e:
+        flash(f"Không thể gửi: {e}", "error")
+    return redirect(url_for("index"))
+
+
+@app.route("/folder-link", methods=["POST"])
+@require_login
+def folder_link():
+    # Folder invite links are saved as notes only. Telegram requires the account
+    # owner to open/accept the invite; this app does not auto-join or bulk-message.
+    link = request.form.get("link", "").strip()
+    if link and link.startswith("https://t.me/addlist/"):
+        flash("Đã nhận link thư mục. Mở link trong Telegram và xác nhận thủ công; sau đó thêm từng nhóm được phép nhận thông báo ở mục bên dưới.", "success")
+    else:
+        flash("Link chưa đúng định dạng t.me/addlist/.", "error")
+    return redirect(url_for("index"))
+
+
+if __name__ == "__main__":
+    init_db()
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", "5000")))
