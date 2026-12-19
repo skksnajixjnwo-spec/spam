@@ -221,6 +221,7 @@ def index():
     with db() as c:
         destinations = c.execute("SELECT * FROM destinations WHERE consent=1 ORDER BY id DESC").fetchall()
         logs = c.execute("SELECT * FROM logs ORDER BY id DESC LIMIT 30").fetchall()
+        scheduled_jobs = c.execute("SELECT * FROM scheduled_jobs ORDER BY id DESC LIMIT 20").fetchall()
     telegram_groups = []
     if status.get("connected"):
         try:
@@ -236,8 +237,8 @@ def index():
         except Exception as e:
             status["last_error"] = str(e)
     return render_template("index.html", destinations=destinations, logs=logs,
-                           telegram_groups=telegram_groups, configured=bool(API_ID and API_HASH),
-                           status=status)
+                           scheduled_jobs=scheduled_jobs, telegram_groups=telegram_groups,
+                           configured=bool(API_ID and API_HASH), status=status)
 
 
 @app.route("/telegram/send-code", methods=["POST"])
