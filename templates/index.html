@@ -17,7 +17,9 @@
 <section class="panel"><div class="panelhead"><div><div class="eyebrow">03 / COMPOSE</div><h2>Soạn và gửi thông báo</h2></div><span class="chip">SEND</span></div>
 <p class="hint">Đã sử dụng {{ daily_sent }} / 1.000 tin nhắn trong 24 giờ gần nhất.</p>
 <form method="post" action="{{ url_for('send') }}"><label>Nội dung tin nhắn</label><textarea name="message" rows="6" placeholder="Nhập thông báo cần gửi..." required></textarea>
-<label>Chọn nhóm nhận tin (chỉ nhóm đã cho phép)</label><div class="group-picker">
+<label>Chọn nhóm nhận tin (chỉ nhóm đã cho phép)</label>
+{% if allowed_telegram_groups %}<label class="check permission select-all-groups"><input type="checkbox" id="select-all-groups"><span>CHỌN TẤT CẢ NHÓM ĐÃ ĐƯỢC CHO PHÉP ({{ allowed_telegram_groups|length }})</span></label>{% endif %}
+<div class="group-picker">
 {% for group in allowed_telegram_groups %}<label class="group-option"><input type="checkbox" name="target_ids" value="{{ group.id }}"><span>{{ group.title }}</span></label>
 {% else %}<p class="hint">Chưa có nhóm được cho phép. Hãy chọn CHO PHÉP ở danh sách nhóm bên trái.</p>{% endfor %}
 </div>
@@ -29,4 +31,21 @@
 <section class="panel logpanel"><div class="panelhead"><div><div class="eyebrow">04 / SCHEDULES</div><h2>Lịch gửi và điều khiển</h2></div></div><div class="items">
 {% for job in scheduled_jobs %}<div class="item"><div><b>Lịch #{{ job.id }} · {{ job.state|upper }}</b><small>Còn {{ job.remaining }} lượt · mỗi {{ job.interval_minutes }} phút · {{ job.message[:90] }}</small></div>{% if job.state == 'running' %}<form method="post" action="{{ url_for('stop_schedule', job_id=job.id) }}"><button class="remove">DỪNG NGAY</button></form>{% endif %}</div>{% else %}<p class="hint">Chưa có lịch gửi nào.</p>{% endfor %}</div></section>
 <section class="panel logpanel"><div class="panelhead"><div><div class="eyebrow">05 / ACTIVITY</div><h2>Nhật ký gửi</h2></div></div><div class="items">{% for l in logs %}<div class="item"><div><b>{{ l.chat }} · {{ l.result }}</b><small>{{ l.detail }}</small></div><time>{{ l.created_at }}</time></div>{% else %}<p class="hint">Chưa có hoạt động.</p>{% endfor %}</div></section>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  const selectAll = document.getElementById('select-all-groups');
+  const groupChecks = Array.from(document.querySelectorAll('.group-picker input[name="target_ids"]'));
+  if (!selectAll || !groupChecks.length) return;
+  function syncSelectAll() {
+    selectAll.checked = groupChecks.every(input => input.checked);
+    selectAll.indeterminate = groupChecks.some(input => input.checked) && !selectAll.checked;
+  }
+  selectAll.addEventListener('change', function () {
+    groupChecks.forEach(input => { input.checked = selectAll.checked; });
+    selectAll.indeterminate = false;
+  });
+  groupChecks.forEach(input => input.addEventListener('change', syncSelectAll));
+  syncSelectAll();
+});
+</script>
 {% endblock %}
