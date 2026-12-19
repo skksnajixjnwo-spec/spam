@@ -115,9 +115,11 @@ def scheduler_loop():
                         raise RuntimeError("Phiên Telegram chưa đăng nhập; lịch đã tạm dừng.")
                     dialogs = await tg.get_dialogs(limit=500)
                     groups = {str(d.id): d for d in dialogs if d.is_group}
+                    with db() as c:
+                        allowed = {str(row["chat"]) for row in c.execute("SELECT chat FROM destinations WHERE consent=1").fetchall()}
                     ids = json.loads(job["target_ids"])
-                    if not ids or any(chat not in groups for chat in ids):
-                        raise RuntimeError("Không tìm thấy một hoặc nhiều nhóm đã chọn; lịch đã tạm dừng.")
+                    if not ids or any(chat not in groups or chat not in allowed for chat in ids):
+                        raise RuntimeError("Có nhóm không còn trong danh sách được cho phép; lịch đã tạm dừng.")
                     sent = 0
                     for chat in ids:
                         dialog = groups[chat]
