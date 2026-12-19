@@ -116,10 +116,19 @@ def scheduler_loop():
                     dialogs = await tg.get_dialogs(limit=500)
                     groups = {str(d.id): d for d in dialogs if d.is_group}
                     ids = json.loads(job["target_ids"])
-                    if not ids or any(chat not in groups for chat in ids):
-                        raise RuntimeError("Không tìm thấy một hoặc nhiều nhóm đã chọn; lịch đã tạm dừng.")
+                    with db() as c:
+                        allowed = {str(row["chat"]) for row in c.execute(
+                            "SELECT chat FROM destinations WHERE consent=1"
+                        ).fetchall()}
+                    if not ids or any(chat not in groups or chat not in allowed for chat in ids):
+                        raise RuntimeError("Có nhóm chưa được cho phép nhận tin hoặc không còn trong tài khoản; lịch đã tạm dừng.")
                     sent = 0
                     for chat in ids:
+                        with db() as c:
+                            state = c.execute("SELECT state FROM scheduled_jobs WHERE id=?", (job["id"],)).fetchone()
+                        if not state or state["state"] != "running":
+                            raise RuntimeError("Lịch đã được dừng theo yêu cầu.")
+                        ensure_daily_capacity()
                         dialog = groups[chat]
                         try:
                             await tg.send_message(dialog.entity, job["message"])
@@ -140,7 +149,7 @@ def scheduler_loop():
                 record(f"Lịch #{job['id']}", "Hoàn tất lượt", f"Đã gửi đến {sent} nhóm; còn {max(remaining, 0)} lượt.")
             except Exception as e:
                 with db() as c:
-                    c.execute("UPDATE scheduled_jobs SET state='paused' WHERE id=?", (job["id"],))
+                    c.execute("UPDATE scheduled_jobs SET state='paused' WHERE id=? AND state='running'", (job["id"],))
                 record(f"Lịch #{job['id']}", "Đã tạm dừng", str(e))
         except Exception:
             time.sleep(10)
@@ -157,6 +166,22 @@ def record(chat, result, detail):
     with db() as c:
         c.execute("INSERT INTO logs(chat,result,detail,created_at) VALUES(?,?,?,?)",
                   (chat, result, detail, datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+
+
+def daily_sent_count():
+    cutoff = datetime.now().timestamp() - 24 * 60 * 60
+    cutoff_text = datetime.fromtimestamp(cutoff).strftime("%Y-%m-%d %H:%M:%S")
+    with db() as c:
+        row = c.execute(
+            "SELECT COUNT(*) AS total FROM logs WHERE result IN ('Đã gửi','Đã gửi theo lịch') AND created_at>=?",
+            (cutoff_text,)
+        ).fetchone()
+    return int(row["total"])
+
+
+def ensure_daily_capacity():
+    if daily_sent_count() >= 1000:
+        raise RuntimeError("Đã đạt giới hạn 1.000 tin nhắn trong 24 giờ. Lịch sẽ tạm dừng.")
 
 
 def run_async(coro):
@@ -236,9 +261,12 @@ def index():
             telegram_groups = run_async(load_groups())
         except Exception as e:
             status["last_error"] = str(e)
+    allowed_ids = {str(row["chat"]) for row in destinations}
+    allowed_telegram_groups = [g for g in telegram_groups if g["id"] in allowed_ids]
     return render_template("index.html", destinations=destinations, logs=logs,
                            scheduled_jobs=scheduled_jobs, telegram_groups=telegram_groups,
-                           configured=bool(API_ID and API_HASH), status=status)
+                           allowed_telegram_groups=allowed_telegram_groups, allowed_ids=allowed_ids,
+                           daily_sent=daily_sent_count(), configured=bool(API_ID and API_HASH), status=status)
 
 
 @app.route("/telegram/send-code", methods=["POST"])
@@ -395,7 +423,14 @@ def send():
             if any(chat not in groups for chat in selected_ids):
                 raise RuntimeError("Có nhóm không thuộc danh sách nhóm hiện tại của tài khoản. Hãy tải lại trang.")
             sent = 0
+            with db() as c:
+                allowed = {str(row["chat"]) for row in c.execute(
+                    "SELECT chat FROM destinations WHERE consent=1"
+                ).fetchall()}
+            if any(chat not in allowed for chat in selected_ids):
+                raise RuntimeError("Chỉ được gửi đến nhóm đã được cho phép nhận thông báo ở danh sách bên trái.")
             for chat in selected_ids:
+                ensure_daily_capacity()
                 dialog = groups[chat]
                 try:
                     await tg.send_message(dialog.entity, message)
@@ -430,10 +465,10 @@ def schedule_send():
         flash("Hãy nhập nội dung và chọn ít nhất một nhóm.", "error")
     elif not confirmed:
         flash("Hãy xác nhận bạn có quyền gửi thông báo đến các nhóm đã chọn.", "error")
-    elif not 1 <= repeats <= 20:
-        flash("Số lượt gửi phải từ 1 đến 20.", "error")
-    elif not 60 <= interval <= 10080:
-        flash("Khoảng cách gửi phải từ 60 đến 10.080 phút (7 ngày).", "error")
+    elif not 1 <= repeats <= 1000:
+        flash("Số lượt gửi phải từ 1 đến 1.000 lượt trong 24 giờ.", "error")
+    elif not 3 <= interval <= 10080:
+        flash("Khoảng cách gửi phải từ 3 đến 10.080 phút (7 ngày).", "error")
     else:
         try:
             tg = get_client()
@@ -447,12 +482,18 @@ def schedule_send():
                     raise RuntimeError("Có nhóm không thuộc tài khoản hiện tại. Hãy tải lại danh sách.")
             run_async(check_groups())
             with db() as c:
+                allowed = {str(row["chat"]) for row in c.execute(
+                    "SELECT chat FROM destinations WHERE consent=1"
+                ).fetchall()}
+            if any(chat not in allowed for chat in selected_ids):
+                raise RuntimeError("Chỉ được lập lịch cho nhóm đã được cho phép nhận thông báo ở danh sách bên trái.")
+            with db() as c:
                 c.execute("""INSERT INTO scheduled_jobs
                     (message,target_ids,remaining,interval_minutes,next_run,state,created_at)
                     VALUES(?,?,?,?,?,'running',?)""",
                     (message, json.dumps(selected_ids), repeats, interval,
                      time.time(), datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
-            flash(f"Đã tạo lịch gửi {repeats} lượt, cách nhau {interval} phút. Lượt đầu sẽ chạy khi dịch vụ thức.", "success")
+            flash(f"Đã tạo lịch tối đa {repeats} lượt, cách nhau ít nhất {interval} phút. Giới hạn chung là 1.000 tin nhắn trong 24 giờ; lịch có thể tự tạm dừng khi chạm giới hạn.", "success")
         except Exception as e:
             flash(f"Không tạo được lịch: {e}", "error")
     return redirect(url_for("index"))
