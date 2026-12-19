@@ -53,3 +53,11 @@ footer{text-align:center;color:#8a97a8;font-size:11px;margin-top:28px}
 .login h1{font-size:28px;color:#203a5b}
 .login p{font-size:13px}
 @media(max-width:720px){.wrap{padding:16px 13px 30px}.grid{grid-template-columns:1fr}.hero{align-items:flex-start;flex-direction:column}.panel{padding:18px}.status{align-self:flex-start}.item time{white-space:normal;text-align:right}header{margin-bottom:20px}}
+
+.group-picker{max-height:260px;overflow:auto;border:1px solid var(--line);border-radius:12px;background:#fbfcfe;padding:8px;margin-top:8px}
+.group-option{display:flex!important;align-items:center;gap:10px;padding:9px 8px;margin:0!important;border-bottom:1px solid #edf1f6;font-size:13px!important;font-weight:550!important;color:#344b66!important}
+.group-option:last-child{border-bottom:0}
+.group-option input,.permission input{width:17px;height:17px;accent-color:#315f96;flex:0 0 auto}
+.group-option span{overflow-wrap:anywhere}
+.permission{display:flex!important;align-items:flex-start;gap:9px;margin-top:16px!important;line-height:1.5}
+.permission input{margin-top:2px}
