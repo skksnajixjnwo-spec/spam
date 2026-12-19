@@ -388,6 +388,36 @@ def add_destination():
     return redirect(url_for("index"))
 
 
+@app.route("/destinations/allow-all", methods=["POST"])
+@require_login
+def allow_all_destinations():
+    if request.form.get("confirm_all_permission") != "yes":
+        flash("Hãy xác nhận bạn có quyền gửi thông báo đến tất cả nhóm trước khi cho phép.", "error")
+        return redirect(url_for("index"))
+    try:
+        tg = get_client()
+        async def load_groups():
+            await tg.connect()
+            if not await tg.is_user_authorized():
+                raise RuntimeError("Hãy đăng nhập Telegram trước.")
+            dialogs = await tg.get_dialogs(limit=500)
+            return [{"id": str(d.id), "title": d.title or str(d.id)}
+                    for d in dialogs if d.is_group]
+        groups = run_async(load_groups())
+        if not groups:
+            raise RuntimeError("Không tìm thấy nhóm nào trong tài khoản Telegram.")
+        with db() as c:
+            for group in groups:
+                c.execute("""INSERT INTO destinations(chat,label,consent,created_at)
+                    VALUES(?,?,1,?)
+                    ON CONFLICT(chat) DO UPDATE SET label=excluded.label, consent=1""",
+                    (group["id"], group["title"], datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+        flash(f"Đã cho phép {len(groups)} nhóm. Chỉ sử dụng chức năng gửi với các nhóm bạn có quyền hoặc được đồng ý nhận thông báo.", "success")
+    except Exception as e:
+        flash(f"Không thể cho phép tất cả nhóm: {e}", "error")
+    return redirect(url_for("index"))
+
+
 @app.route("/destinations/<int:item_id>/delete", methods=["POST"])
 @require_login
 def delete_destination(item_id):
