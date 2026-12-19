@@ -1,27 +1,32 @@
 {% extends "base.html" %}{% block body %}
-<section class="hero"><div><div class="eyebrow">CONTROL CENTER / TELEGRAM</div><h1>Bảng điều khiển <span>thông báo</span></h1><p>Quản lý phiên đăng nhập và các nhóm đã đồng ý nhận thông báo.</p></div><div class="status"><i class="{{ 'on' if status.connected else '' }}"></i>{{ 'ĐÃ KẾT NỐI' if status.connected else 'CHƯA KẾT NỐI' }}</div></section>
+<section class="hero"><div><div class="eyebrow">CONTROL CENTER / TELEGRAM</div><h1>Bảng điều khiển <span>thông báo</span></h1><p>Quản lý phiên đăng nhập và nhóm được phép nhận thông báo.</p></div><div class="status"><i class="{{ 'on' if status.connected else '' }}"></i>{{ 'ĐÃ KẾT NỐI' if status.connected else 'CHƯA KẾT NỐI' }}</div></section>
 <div class="grid">
 <section class="panel"><div class="panelhead"><div><div class="eyebrow">01 / ACCOUNT</div><h2>Tài khoản Telegram</h2></div><span class="chip">MTProto</span></div>
 {% if status.connected %}<p class="successline">Đang kết nối: {{ status.phone }}</p><form method="post" action="{{ url_for('disconnect') }}"><button class="secondary">NGẮT KẾT NỐI</button></form>
 {% else %}<form method="post" action="{{ url_for('send_code') }}"><label>Số điện thoại Telegram</label><input name="phone" type="tel" autocomplete="tel" placeholder="+84912345678 hoặc 0912345678" required><small class="hint">Có thể nhập số Việt Nam bắt đầu bằng 0; hệ thống sẽ tự đổi sang mã +84.</small><button>GỬI MÃ ĐĂNG NHẬP</button></form>
 <form method="post" action="{{ url_for('verify') }}" class="subform"><label>Mã Telegram gửi về</label><input name="code" placeholder="Mã xác minh"><label>Mật khẩu 2 bước (nếu có)</label><input type="password" name="twofa" placeholder="Không bắt buộc"><button class="secondary">XÁC MINH</button></form>{% endif %}
 <p class="hint">Không chia sẻ mã OTP, mật khẩu 2FA hoặc tệp session với bất kỳ ai.</p></section>
-<section class="panel"><div class="panelhead"><div><div class="eyebrow">02 / TELEGRAM GROUPS</div><h2>Nhóm từ tài khoản đã đăng nhập</h2></div><span class="chip">{{ telegram_groups|length }} NHÓM</span></div>
+<section class="panel"><div class="panelhead"><div><div class="eyebrow">02 / ALL GROUPS</div><h2>Tất cả nhóm đã tham gia</h2></div><span class="chip">{{ telegram_groups|length }} NHÓM</span></div>
 {% if not status.connected %}<p class="hint">Đăng nhập Telegram để tải danh sách nhóm bạn đang tham gia.</p>
-{% elif telegram_groups %}<p class="hint">Danh sách được lấy trực tiếp từ tài khoản Telegram. Việc chọn nhóm gửi nằm ngay trong phần Soạn thông báo.</p>
+{% elif telegram_groups %}<p class="hint">Bạn có thể xem tất cả nhóm tại đây. Chỉ nhóm được bạn cho phép nhận thông báo mới xuất hiện trong danh sách gửi.</p>
+<div class="items">{% for group in telegram_groups %}<div class="item"><div><b>{{ group.title }}</b><small>{{ 'ĐÃ CHO PHÉP NHẬN TIN' if group.id in allowed_ids else 'CHƯA ĐƯỢC CHO PHÉP' }}</small></div>
+{% if group.id in allowed_ids %}{% for d in destinations %}{% if d.chat == group.id %}<form method="post" action="{{ url_for('delete_destination', item_id=d.id) }}"><button class="remove">GỠ</button></form>{% endif %}{% endfor %}
+{% else %}<form method="post" action="{{ url_for('add_destination') }}"><input type="hidden" name="chat" value="{{ group.id }}"><input type="hidden" name="label" value="{{ group.title }}"><input type="hidden" name="consent" value="yes"><button class="secondary">CHO PHÉP</button></form>{% endif %}</div>{% endfor %}</div>
 {% else %}<p class="hint">Không tìm thấy nhóm hoặc chưa thể tải danh sách. Hãy kiểm tra kết nối Telegram.</p>{% endif %}
 <form method="get" action="{{ url_for('index') }}"><button class="secondary">LÀM MỚI DANH SÁCH NHÓM</button></form></section>
 <section class="panel"><div class="panelhead"><div><div class="eyebrow">03 / COMPOSE</div><h2>Soạn và gửi thông báo</h2></div><span class="chip">SEND</span></div>
+<p class="hint">Đã sử dụng {{ daily_sent }} / 1.000 tin nhắn trong 24 giờ gần nhất.</p>
 <form method="post" action="{{ url_for('send') }}"><label>Nội dung tin nhắn</label><textarea name="message" rows="6" placeholder="Nhập thông báo cần gửi..." required></textarea>
-<label>Chọn nhóm nhận tin</label>
-<div class="group-picker">
-{% for group in telegram_groups %}<label class="group-option"><input type="checkbox" name="target_ids" value="{{ group.id }}"><span>{{ group.title }}</span></label>
-{% else %}<p class="hint">Chưa có nhóm để chọn. Hãy đăng nhập Telegram và làm mới danh sách.</p>{% endfor %}
+<label>Chọn nhóm nhận tin (chỉ nhóm đã cho phép)</label><div class="group-picker">
+{% for group in allowed_telegram_groups %}<label class="group-option"><input type="checkbox" name="target_ids" value="{{ group.id }}"><span>{{ group.title }}</span></label>
+{% else %}<p class="hint">Chưa có nhóm được cho phép. Hãy chọn CHO PHÉP ở danh sách nhóm bên trái.</p>{% endfor %}
 </div>
 <label class="check permission"><input type="checkbox" name="confirm_permission" value="yes" required><span>Tôi quản lý các nhóm đã chọn hoặc đã được phép gửi thông báo tại đó.</span></label>
-<p class="hint">Chỉ gửi đến nhóm bạn chọn và có quyền gửi. Website không tự tham gia nhóm, không gửi lặp vô hạn và sẽ dừng nếu Telegram yêu cầu chờ.</p>
-<div class="schedule-fields"><label>Số lượt gửi (tối đa 20)</label><input type="number" name="repeat_count" min="1" max="20" value="1"><label>Khoảng cách giữa các lượt (phút, tối thiểu 60)</label><input type="number" name="interval_minutes" min="60" max="10080" value="60"><p class="hint">Lượt đầu chạy ngay khi dịch vụ thức; các lượt sau cách nhau theo số phút đã đặt. Trên Render miễn phí, lịch có thể bị trễ khi dịch vụ ngủ.</p></div>
-<div class="button-row"><button {% if not status.connected or not telegram_groups %}disabled{% endif %}>GỬI MỘT LẦN</button><button class="secondary" formaction="{{ url_for('schedule_send') }}" {% if not status.connected or not telegram_groups %}disabled{% endif %}>TẠO LỊCH GỬI</button></div></form></section>
+<p class="hint">Chỉ gửi đến nhóm bạn chọn và đã được cho phép nhận tin. Hệ thống dừng khi Telegram yêu cầu chờ hoặc chạm giới hạn 1.000 tin trong 24 giờ.</p>
+<div class="schedule-fields"><label>Số lượt gửi (tối đa 1.000 trong 24 giờ)</label><input type="number" name="repeat_count" min="1" max="1000" value="1" required><label>Khoảng cách giữa các lượt (phút, tối thiểu 3)</label><input type="number" name="interval_minutes" min="3" max="10080" value="3" required><p class="hint">Lượt đầu chạy khi dịch vụ thức. Mỗi lượt gửi đến các nhóm đã chọn; tổng số tin nhắn thành công không vượt quá 1.000 trong 24 giờ. Render miễn phí có thể ngủ nên lịch không bảo đảm chạy đúng giờ liên tục.</p></div>
+<div class="button-row"><button {% if not status.connected or not allowed_telegram_groups %}disabled{% endif %}>GỬI MỘT LẦN</button><button class="secondary" formaction="{{ url_for('schedule_send') }}" {% if not status.connected or not allowed_telegram_groups %}disabled{% endif %}>TẠO LỊCH GỬI</button></div></form></section>
 </div>
+<section class="panel logpanel"><div class="panelhead"><div><div class="eyebrow">04 / SCHEDULES</div><h2>Lịch gửi và điều khiển</h2></div></div><div class="items">
+{% for job in scheduled_jobs %}<div class="item"><div><b>Lịch #{{ job.id }} · {{ job.state|upper }}</b><small>Còn {{ job.remaining }} lượt · mỗi {{ job.interval_minutes }} phút · {{ job.message[:90] }}</small></div>{% if job.state == 'running' %}<form method="post" action="{{ url_for('stop_schedule', job_id=job.id) }}"><button class="remove">DỪNG NGAY</button></form>{% endif %}</div>{% else %}<p class="hint">Chưa có lịch gửi nào.</p>{% endfor %}</div></section>
 <section class="panel logpanel"><div class="panelhead"><div><div class="eyebrow">05 / ACTIVITY</div><h2>Nhật ký gửi</h2></div></div><div class="items">{% for l in logs %}<div class="item"><div><b>{{ l.chat }} · {{ l.result }}</b><small>{{ l.detail }}</small></div><time>{{ l.created_at }}</time></div>{% else %}<p class="hint">Chưa có hoạt động.</p>{% endfor %}</div></section>
 {% endblock %}
