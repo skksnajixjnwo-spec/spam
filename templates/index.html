@@ -9,6 +9,10 @@
 <section class="panel"><div class="panelhead"><div><div class="eyebrow">02 / ALL GROUPS</div><h2>Tất cả nhóm đã tham gia</h2></div><span class="chip">{{ telegram_groups|length }} NHÓM</span></div>
 {% if not status.connected %}<p class="hint">Đăng nhập Telegram để tải danh sách nhóm bạn đang tham gia.</p>
 {% elif telegram_groups %}<p class="hint">Bạn có thể xem tất cả nhóm tại đây. Chỉ nhóm được bạn cho phép nhận thông báo mới xuất hiện trong danh sách gửi.</p>
+<form method="post" action="{{ url_for('check_destination_permissions') }}" class="allow-all-form">
+<button class="secondary" {% if not status.connected or not destinations %}disabled{% endif %}>KIỂM TRA QUYỀN GỬI & TỰ GỠ NHÓM BỊ LỖI</button>
+</form>
+<p class="hint">Kiểm tra quyền bằng thông tin quyền Telegram, không gửi tin nhắn thử. Nhóm bị Telegram từ chối quyền gửi sẽ tự động bị bỏ khỏi danh sách cho phép. Quyền không xác định được sẽ được giữ nguyên để tránh gỡ nhầm.</p>
 <form method="post" action="{{ url_for('allow_all_destinations') }}" class="allow-all-form">
 <label class="check permission"><input type="checkbox" name="confirm_all_permission" value="yes" required><span>Tôi xác nhận có quyền gửi thông báo hoặc được các nhóm đồng ý nhận tin.</span></label>
 <button class="secondary" {% if not status.connected or not telegram_groups %}disabled{% endif %}>CHO PHÉP TẤT CẢ {{ telegram_groups|length }} NHÓM</button>
