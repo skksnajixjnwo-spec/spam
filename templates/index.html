@@ -19,7 +19,7 @@
 {% else %}<p class="hint">Không tìm thấy nhóm hoặc chưa thể tải danh sách. Hãy kiểm tra kết nối Telegram.</p>{% endif %}
 <form method="get" action="{{ url_for('index') }}"><button class="secondary">LÀM MỚI DANH SÁCH NHÓM</button></form></section>
 <section class="panel"><div class="panelhead"><div><div class="eyebrow">03 / COMPOSE</div><h2>Soạn và gửi thông báo</h2></div><span class="chip">SEND</span></div>
-<p class="hint">Đã sử dụng {{ daily_sent }} / 1.000 tin nhắn trong 24 giờ gần nhất.</p>
+<p class="hint">Đã sử dụng {{ daily_sent }} / 1.000 tin nhắn hôm nay. Bộ đếm đặt lại lúc 00:00 (giờ Việt Nam).</p>
 <form method="post" action="{{ url_for('send') }}"><label>Nội dung tin nhắn</label><textarea name="message" rows="6" placeholder="Nhập thông báo cần gửi..." required></textarea>
 <label>Chọn nhóm nhận tin (chỉ nhóm đã cho phép)</label>
 {% if allowed_telegram_groups %}<label class="check permission select-all-groups"><input type="checkbox" id="select-all-groups"><span>CHỌN TẤT CẢ NHÓM ĐÃ ĐƯỢC CHO PHÉP ({{ allowed_telegram_groups|length }})</span></label>{% endif %}
@@ -29,12 +29,13 @@
 </div>
 <label class="check permission"><input type="checkbox" name="confirm_permission" value="yes" required><span>Tôi quản lý các nhóm đã chọn hoặc đã được phép gửi thông báo tại đó.</span></label>
 <p class="hint">Chỉ gửi đến nhóm bạn chọn và đã được cho phép nhận tin. Hệ thống dừng khi Telegram yêu cầu chờ hoặc chạm giới hạn 1.000 tin trong 24 giờ.</p>
-<div class="schedule-fields"><label>Số lượt gửi (tối đa 1.000 trong 24 giờ)</label><input type="number" name="repeat_count" min="1" max="1000" value="1" required><label>Khoảng cách giữa các lượt (phút, tối thiểu 3)</label><input type="number" name="interval_minutes" min="3" max="10080" value="3" required><p class="hint">Lượt đầu chạy khi dịch vụ thức. Mỗi lượt gửi đến các nhóm đã chọn; tổng số tin nhắn thành công không vượt quá 1.000 trong 24 giờ. Render miễn phí có thể ngủ nên lịch không bảo đảm chạy đúng giờ liên tục.</p></div>
+<div class="schedule-fields"><label>Số lượt gửi (tối đa 1.000 trong 24 giờ)</label><input type="number" name="repeat_count" min="1" max="1000" value="1" required><label>Khoảng cách giữa các lượt (phút, tối thiểu 3)</label><input type="number" name="interval_minutes" min="3" max="10080" value="3" required><p class="hint">Lượt đầu chạy khi dịch vụ thức. Mỗi lượt gửi đến các nhóm đã chọn; tổng số tin nhắn thành công không vượt quá 1.000 mỗi ngày và đặt lại lúc 00:00 giờ Việt Nam. Render miễn phí có thể ngủ nên lịch không bảo đảm chạy đúng giờ liên tục.</p></div>
 <div class="button-row"><button {% if not status.connected or not allowed_telegram_groups %}disabled{% endif %}>GỬI MỘT LẦN</button><button class="secondary" formaction="{{ url_for('schedule_send') }}" {% if not status.connected or not allowed_telegram_groups %}disabled{% endif %}>TẠO LỊCH GỬI</button></div></form></section>
 </div>
 <section class="panel logpanel"><div class="panelhead"><div><div class="eyebrow">04 / SCHEDULES</div><h2>Lịch gửi và điều khiển</h2></div></div><div class="items">
 {% for job in scheduled_jobs %}<div class="item"><div><b>Lịch #{{ job.id }} · {{ job.state|upper }}</b><small>Còn {{ job.remaining }} lượt · mỗi {{ job.interval_minutes }} phút · {{ job.message[:90] }}</small></div>{% if job.state == 'running' %}<form method="post" action="{{ url_for('stop_schedule', job_id=job.id) }}"><button class="remove">DỪNG NGAY</button></form>{% endif %}</div>{% else %}<p class="hint">Chưa có lịch gửi nào.</p>{% endfor %}</div></section>
-<section class="panel logpanel"><div class="panelhead"><div><div class="eyebrow">05 / ACTIVITY</div><h2>Nhật ký gửi</h2></div></div><div class="items">{% for l in logs %}<div class="item"><div><b>{{ l.chat }} · {{ l.result }}</b><small>{{ l.detail }}</small></div><time>{{ l.created_at }}</time></div>{% else %}<p class="hint">Chưa có hoạt động.</p>{% endfor %}</div></section>
+<section class="panel logpanel"><div class="panelhead"><div><div class="eyebrow">05 / SUCCESS</div><h2>Lịch sử gửi thành công</h2></div><span class="chip">{{ success_logs|length }} MỤC</span></div><div class="items">{% for l in success_logs %}<div class="item"><div><b>{{ l.chat }} · {{ l.result }}</b><small>{{ l.detail }}</small></div><time>{{ l.created_at }}</time></div>{% else %}<p class="hint">Chưa có tin nhắn gửi thành công.</p>{% endfor %}</div></section>
+<section class="panel logpanel"><div class="panelhead"><div><div class="eyebrow">06 / ERRORS</div><h2>Lịch sử gửi lỗi</h2></div><span class="chip">{{ error_logs|length }} MỤC</span></div><div class="items">{% for l in error_logs %}<div class="item"><div><b>{{ l.chat }} · {{ l.result }}</b><small>{{ l.detail }}</small></div><time>{{ l.created_at }}</time></div>{% else %}<p class="hint">Chưa có lỗi gửi nào.</p>{% endfor %}</div></section>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
   const selectAll = document.getElementById('select-all-groups');
