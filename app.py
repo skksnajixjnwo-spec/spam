@@ -3,6 +3,8 @@ import asyncio
 import threading
 import sqlite3
 import re
+import json
+import time
 from datetime import datetime
 from functools import wraps
 
@@ -75,11 +77,80 @@ def init_db():
             detail TEXT NOT NULL,
             created_at TEXT NOT NULL
         )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS scheduled_jobs(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            message TEXT NOT NULL,
+            target_ids TEXT NOT NULL,
+            remaining INTEGER NOT NULL,
+            interval_minutes INTEGER NOT NULL,
+            next_run REAL NOT NULL,
+            state TEXT NOT NULL DEFAULT 'running',
+            created_at TEXT NOT NULL
+        )""")
 
 # Gunicorn imports this module instead of running it as __main__.
 # Initialize the SQLite schema during application startup so routes never
 # query tables that have not yet been created.
 init_db()
+
+
+def scheduler_loop():
+    """Best-effort scheduler; runs only while the Render web process is awake."""
+    time.sleep(3)
+    while True:
+        try:
+            with db() as c:
+                job = c.execute(
+                    "SELECT * FROM scheduled_jobs WHERE state='running' AND next_run<=? ORDER BY next_run,id LIMIT 1",
+                    (time.time(),)
+                ).fetchone()
+            if not job:
+                time.sleep(10)
+                continue
+            try:
+                tg = get_client()
+                async def deliver_batch():
+                    await tg.connect()
+                    if not await tg.is_user_authorized():
+                        raise RuntimeError("Phiên Telegram chưa đăng nhập; lịch đã tạm dừng.")
+                    dialogs = await tg.get_dialogs(limit=500)
+                    groups = {str(d.id): d for d in dialogs if d.is_group}
+                    ids = json.loads(job["target_ids"])
+                    if not ids or any(chat not in groups for chat in ids):
+                        raise RuntimeError("Không tìm thấy một hoặc nhiều nhóm đã chọn; lịch đã tạm dừng.")
+                    sent = 0
+                    for chat in ids:
+                        dialog = groups[chat]
+                        try:
+                            await tg.send_message(dialog.entity, job["message"])
+                            record(dialog.title or chat, "Đã gửi theo lịch", f"Lịch #{job['id']}")
+                            sent += 1
+                        except FloodWaitError as e:
+                            record(dialog.title or chat, "Tạm dừng lịch", f"Telegram yêu cầu chờ {e.seconds} giây.")
+                            raise RuntimeError(f"Telegram yêu cầu chờ {e.seconds} giây; lịch đã tạm dừng.")
+                    return sent
+                sent = run_async(deliver_batch())
+                with db() as c:
+                    remaining = int(job["remaining"]) - 1
+                    if remaining <= 0:
+                        c.execute("UPDATE scheduled_jobs SET remaining=0,state='completed' WHERE id=?", (job["id"],))
+                    else:
+                        c.execute("UPDATE scheduled_jobs SET remaining=?,next_run=? WHERE id=?",
+                                  (remaining, time.time() + int(job["interval_minutes"]) * 60, job["id"]))
+                record(f"Lịch #{job['id']}", "Hoàn tất lượt", f"Đã gửi đến {sent} nhóm; còn {max(remaining, 0)} lượt.")
+            except Exception as e:
+                with db() as c:
+                    c.execute("UPDATE scheduled_jobs SET state='paused' WHERE id=?", (job["id"],))
+                record(f"Lịch #{job['id']}", "Đã tạm dừng", str(e))
+        except Exception:
+            time.sleep(10)
+
+
+def start_scheduler():
+    threading.Thread(target=scheduler_loop, name="scheduled-sender", daemon=True).start()
+
+
+start_scheduler()
 
 
 def record(chat, result, detail):
@@ -342,6 +413,58 @@ def send():
     except Exception as e:
         flash(f"Không thể gửi: {e}", "error")
     return redirect(url_for("index"))
+
+@app.route("/schedule", methods=["POST"])
+@require_login
+def schedule_send():
+    message = request.form.get("message", "").strip()
+    selected_ids = list(dict.fromkeys(request.form.getlist("target_ids")))
+    confirmed = request.form.get("confirm_permission") == "yes"
+    try:
+        repeats = int(request.form.get("repeat_count", "1"))
+        interval = int(request.form.get("interval_minutes", "60"))
+    except ValueError:
+        repeats, interval = 0, 0
+    if not message or not selected_ids:
+        flash("Hãy nhập nội dung và chọn ít nhất một nhóm.", "error")
+    elif not confirmed:
+        flash("Hãy xác nhận bạn có quyền gửi thông báo đến các nhóm đã chọn.", "error")
+    elif not 1 <= repeats <= 20:
+        flash("Số lượt gửi phải từ 1 đến 20.", "error")
+    elif not 60 <= interval <= 10080:
+        flash("Khoảng cách gửi phải từ 60 đến 10.080 phút (7 ngày).", "error")
+    else:
+        try:
+            tg = get_client()
+            async def check_groups():
+                await tg.connect()
+                if not await tg.is_user_authorized():
+                    raise RuntimeError("Hãy đăng nhập Telegram trước khi tạo lịch.")
+                dialogs = await tg.get_dialogs(limit=500)
+                available = {str(d.id) for d in dialogs if d.is_group}
+                if any(chat not in available for chat in selected_ids):
+                    raise RuntimeError("Có nhóm không thuộc tài khoản hiện tại. Hãy tải lại danh sách.")
+            run_async(check_groups())
+            with db() as c:
+                c.execute("""INSERT INTO scheduled_jobs
+                    (message,target_ids,remaining,interval_minutes,next_run,state,created_at)
+                    VALUES(?,?,?,?,?,'running',?)""",
+                    (message, json.dumps(selected_ids), repeats, interval,
+                     time.time(), datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+            flash(f"Đã tạo lịch gửi {repeats} lượt, cách nhau {interval} phút. Lượt đầu sẽ chạy khi dịch vụ thức.", "success")
+        except Exception as e:
+            flash(f"Không tạo được lịch: {e}", "error")
+    return redirect(url_for("index"))
+
+
+@app.route("/schedule/<int:job_id>/stop", methods=["POST"])
+@require_login
+def stop_schedule(job_id):
+    with db() as c:
+        c.execute("UPDATE scheduled_jobs SET state='stopped' WHERE id=? AND state='running'", (job_id,))
+    flash("Đã yêu cầu dừng lịch gửi.", "success")
+    return redirect(url_for("index"))
+
 
 @app.route("/folder-link", methods=["POST"])
 @require_login
