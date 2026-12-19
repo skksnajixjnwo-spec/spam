@@ -6,6 +6,7 @@ import re
 import json
 import time
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from functools import wraps
 
 from flask import Flask, render_template, request, redirect, url_for, flash, session
@@ -162,15 +163,18 @@ def start_scheduler():
 start_scheduler()
 
 
+VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
+
+
 def record(chat, result, detail):
     with db() as c:
         c.execute("INSERT INTO logs(chat,result,detail,created_at) VALUES(?,?,?,?)",
-                  (chat, result, detail, datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+                  (chat, result, detail, datetime.now(VN_TZ).strftime("%Y-%m-%d %H:%M:%S")))
 
 
 def daily_sent_count():
-    cutoff = datetime.now().timestamp() - 24 * 60 * 60
-    cutoff_text = datetime.fromtimestamp(cutoff).strftime("%Y-%m-%d %H:%M:%S")
+    # Reset at midnight Vietnam time, not on a rolling 24-hour window.
+    cutoff_text = datetime.now(VN_TZ).replace(hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
     with db() as c:
         row = c.execute(
             "SELECT COUNT(*) AS total FROM logs WHERE result IN ('Đã gửi','Đã gửi theo lịch') AND created_at>=?",
@@ -245,7 +249,12 @@ def logout():
 def index():
     with db() as c:
         destinations = c.execute("SELECT * FROM destinations WHERE consent=1 ORDER BY id DESC").fetchall()
-        logs = c.execute("SELECT * FROM logs ORDER BY id DESC LIMIT 30").fetchall()
+        success_logs = c.execute(
+            "SELECT * FROM logs WHERE result IN ('Đã gửi','Đã gửi theo lịch') ORDER BY id DESC LIMIT 50"
+        ).fetchall()
+        error_logs = c.execute(
+            "SELECT * FROM logs WHERE result IN ('Lỗi','Tạm dừng','Tạm dừng lịch','Đã tạm dừng') ORDER BY id DESC LIMIT 50"
+        ).fetchall()
         scheduled_jobs = c.execute("SELECT * FROM scheduled_jobs ORDER BY id DESC LIMIT 20").fetchall()
     telegram_groups = []
     if status.get("connected"):
@@ -263,7 +272,8 @@ def index():
             status["last_error"] = str(e)
     allowed_ids = {str(row["chat"]) for row in destinations}
     allowed_telegram_groups = [g for g in telegram_groups if g["id"] in allowed_ids]
-    return render_template("index.html", destinations=destinations, logs=logs,
+    return render_template("index.html", destinations=destinations,
+                           success_logs=success_logs, error_logs=error_logs,
                            scheduled_jobs=scheduled_jobs, telegram_groups=telegram_groups,
                            allowed_telegram_groups=allowed_telegram_groups, allowed_ids=allowed_ids,
                            daily_sent=daily_sent_count(), configured=bool(API_ID and API_HASH), status=status)
@@ -496,7 +506,7 @@ def schedule_send():
     elif not confirmed:
         flash("Hãy xác nhận bạn có quyền gửi thông báo đến các nhóm đã chọn.", "error")
     elif not 1 <= repeats <= 1000:
-        flash("Số lượt gửi phải từ 1 đến 1.000 lượt trong 24 giờ.", "error")
+        flash("Số lượt gửi phải từ 1 đến 1.000 lượt trong ngày.", "error")
     elif not 3 <= interval <= 10080:
         flash("Khoảng cách gửi phải từ 3 đến 10.080 phút (7 ngày).", "error")
     else:
@@ -523,7 +533,7 @@ def schedule_send():
                     VALUES(?,?,?,?,?,'running',?)""",
                     (message, json.dumps(selected_ids), repeats, interval,
                      time.time(), datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
-            flash(f"Đã tạo lịch tối đa {repeats} lượt, cách nhau ít nhất {interval} phút. Giới hạn chung là 1.000 tin nhắn trong 24 giờ; lịch có thể tự tạm dừng khi chạm giới hạn.", "success")
+            flash(f"Đã tạo lịch tối đa {repeats} lượt, cách nhau ít nhất {interval} phút. Giới hạn chung là 1.000 tin nhắn mỗi ngày, đặt lại lúc 00:00 giờ Việt Nam; lịch có thể tự tạm dừng khi chạm giới hạn.", "success")
         except Exception as e:
             flash(f"Không tạo được lịch: {e}", "error")
     return redirect(url_for("index"))
