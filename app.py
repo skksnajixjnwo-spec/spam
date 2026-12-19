@@ -164,7 +164,7 @@ def send_code():
 
     # Accept common Vietnamese input (+84..., 84..., or 0xxxxxxxxx)
     # and remove harmless visual separators before sending to Telegram.
-    phone = re.sub(r"[\\s().-]", "", raw_phone)
+    phone = re.sub(r"[\s().-]", "", raw_phone)
     if phone.startswith("00"):
         phone = "+" + phone[2:]
     elif phone.startswith("0"):
@@ -172,7 +172,7 @@ def send_code():
     elif phone.startswith("84"):
         phone = "+" + phone
 
-    if not re.fullmatch(r"\\+[1-9]\\d{7,14}", phone):
+    if not re.fullmatch(r"\+[1-9]\d{7,14}", phone):
         flash("Số điện thoại chưa đúng định dạng. Hãy nhập +84xxxxxxxxx (bỏ số 0 đầu) hoặc số quốc tế dạng +mã_quốc_gia+số_thuê_bao.", "error")
         return redirect(url_for("index"))
     try:
