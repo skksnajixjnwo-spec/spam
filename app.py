@@ -8,7 +8,7 @@ from functools import wraps
 
 from flask import Flask, render_template, request, redirect, url_for, flash, session
 from telethon import TelegramClient
-from telethon.errors import SessionPasswordNeededError, FloodWaitError, RPCError
+from telethon.errors import SessionPasswordNeededError, FloodWaitError, RPCError, PhoneCodeExpiredError
 
 APP_SECRET = os.environ.get("APP_SECRET", "change-this-before-deploying")
 API_ID = int(os.environ.get("TELEGRAM_API_ID", "0") or 0)
@@ -217,6 +217,13 @@ def verify():
         session.pop("pending_phone", None)
         session.pop("phone_code_hash", None)
         flash(f"Đăng nhập Telegram thành công: @{me.username or me.first_name}.", "success")
+    except PhoneCodeExpiredError:
+        # Expired Telegram codes cannot be reused; clear the stale hash so the
+        # user must request a fresh code before trying again.
+        session.pop("pending_phone", None)
+        session.pop("phone_code_hash", None)
+        status["last_error"] = "Mã xác minh đã hết hạn."
+        flash("Mã xác minh đã hết hạn. Hãy bấm GỬI MÃ ĐĂNG NHẬP để nhận mã mới, rồi nhập mã mới nhất.", "error")
     except Exception as e:
         status["last_error"] = str(e)
         flash(f"Xác minh chưa thành công: {e}", "error")
