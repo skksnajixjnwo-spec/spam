@@ -6,11 +6,21 @@
 {% else %}<form method="post" action="{{ url_for('send_code') }}"><label>Số điện thoại Telegram</label><input name="phone" type="tel" autocomplete="tel" placeholder="+84912345678 hoặc 0912345678" required><small class="hint">Có thể nhập số Việt Nam bắt đầu bằng 0; hệ thống sẽ tự đổi sang mã +84.</small><button>GỬI MÃ ĐĂNG NHẬP</button></form>
 <form method="post" action="{{ url_for('verify') }}" class="subform"><label>Mã Telegram gửi về</label><input name="code" placeholder="Mã xác minh"><label>Mật khẩu 2 bước (nếu có)</label><input type="password" name="twofa" placeholder="Không bắt buộc"><button class="secondary">XÁC MINH</button></form>{% endif %}
 <p class="hint">Không chia sẻ mã OTP, mật khẩu 2FA hoặc tệp session với bất kỳ ai.</p></section>
-<section class="panel"><div class="panelhead"><div><div class="eyebrow">02 / FOLDER</div><h2>Link thư mục Telegram</h2></div><span class="chip">ADD LIST</span></div>
-<form method="post" action="{{ url_for('folder_link') }}"><label>Dán link t.me/addlist</label><input name="link" placeholder="https://t.me/addlist/..." required><button class="secondary">KIỂM TRA LINK</button></form>
-<p class="hint">Link thư mục chỉ là lời mời. Hãy mở trong Telegram và tự xác nhận tham gia; website không tự tham gia hàng loạt.</p></section>
-<section class="panel"><div class="panelhead"><div><div class="eyebrow">04 / COMPOSE</div><h2>Soạn thông báo</h2></div><span class="chip">SEND</span></div>
-<form method="post" action="{{ url_for('send') }}"><label>Nội dung tin nhắn</label><textarea name="message" rows="6" placeholder="Nhập thông báo cần gửi..." required></textarea><p class="hint">Chỉ gửi đến danh sách nhóm đã được cho phép ở bên trái. Không gửi quảng cáo không mong muốn.</p><button {% if not status.connected or not destinations %}disabled{% endif %}>GỬI THÔNG BÁO</button></form></section>
+<section class="panel"><div class="panelhead"><div><div class="eyebrow">02 / TELEGRAM GROUPS</div><h2>Nhóm từ tài khoản đã đăng nhập</h2></div><span class="chip">{{ telegram_groups|length }} NHÓM</span></div>
+{% if not status.connected %}<p class="hint">Đăng nhập Telegram để tải danh sách nhóm bạn đang tham gia.</p>
+{% elif telegram_groups %}<p class="hint">Danh sách được lấy trực tiếp từ tài khoản Telegram. Việc chọn nhóm gửi nằm ngay trong phần Soạn thông báo.</p>
+{% else %}<p class="hint">Không tìm thấy nhóm hoặc chưa thể tải danh sách. Hãy kiểm tra kết nối Telegram.</p>{% endif %}
+<form method="get" action="{{ url_for('index') }}"><button class="secondary">LÀM MỚI DANH SÁCH NHÓM</button></form></section>
+<section class="panel"><div class="panelhead"><div><div class="eyebrow">03 / COMPOSE</div><h2>Soạn và gửi thông báo</h2></div><span class="chip">SEND</span></div>
+<form method="post" action="{{ url_for('send') }}"><label>Nội dung tin nhắn</label><textarea name="message" rows="6" placeholder="Nhập thông báo cần gửi..." required></textarea>
+<label>Chọn nhóm nhận tin</label>
+<div class="group-picker">
+{% for group in telegram_groups %}<label class="group-option"><input type="checkbox" name="target_ids" value="{{ group.id }}"><span>{{ group.title }}</span></label>
+{% else %}<p class="hint">Chưa có nhóm để chọn. Hãy đăng nhập Telegram và làm mới danh sách.</p>{% endfor %}
+</div>
+<label class="check permission"><input type="checkbox" name="confirm_permission" value="yes" required><span>Tôi quản lý các nhóm đã chọn hoặc đã được phép gửi thông báo tại đó.</span></label>
+<p class="hint">Chỉ gửi đến nhóm bạn chọn và có quyền gửi. Website không tự tham gia nhóm, không gửi lặp vô hạn và sẽ dừng nếu Telegram yêu cầu chờ.</p>
+<button {% if not status.connected or not telegram_groups %}disabled{% endif %}>GỬI ĐẾN NHÓM ĐÃ CHỌN</button></form></section>
 </div>
 <section class="panel logpanel"><div class="panelhead"><div><div class="eyebrow">05 / ACTIVITY</div><h2>Nhật ký gửi</h2></div></div><div class="items">{% for l in logs %}<div class="item"><div><b>{{ l.chat }} · {{ l.result }}</b><small>{{ l.detail }}</small></div><time>{{ l.created_at }}</time></div>{% else %}<p class="hint">Chưa có hoạt động.</p>{% endfor %}</div></section>
 {% endblock %}
