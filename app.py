@@ -236,9 +236,13 @@ def index():
             telegram_groups = run_async(load_groups())
         except Exception as e:
             status["last_error"] = str(e)
+    allowed_ids = {str(row["chat"]) for row in destinations}
+    allowed_telegram_groups = [g for g in telegram_groups if g["id"] in allowed_ids]
     return render_template("index.html", destinations=destinations, logs=logs,
                            scheduled_jobs=scheduled_jobs, telegram_groups=telegram_groups,
-                           configured=bool(API_ID and API_HASH), status=status)
+                           allowed_telegram_groups=allowed_telegram_groups,
+                           allowed_ids=allowed_ids, configured=bool(API_ID and API_HASH),
+                           status=status)
 
 
 @app.route("/telegram/send-code", methods=["POST"])
@@ -392,8 +396,10 @@ def send():
                 raise RuntimeError("Phiên Telegram chưa đăng nhập. Hãy xác minh tài khoản trước.")
             dialogs = await tg.get_dialogs(limit=500)
             groups = {str(d.id): d for d in dialogs if d.is_group}
-            if any(chat not in groups for chat in selected_ids):
-                raise RuntimeError("Có nhóm không thuộc danh sách nhóm hiện tại của tài khoản. Hãy tải lại trang.")
+            with db() as c:
+                allowed = {str(row["chat"]) for row in c.execute("SELECT chat FROM destinations WHERE consent=1").fetchall()}
+            if any(chat not in groups or chat not in allowed for chat in selected_ids):
+                raise RuntimeError("Chỉ được gửi đến nhóm nằm trong danh sách bên trái đã được cho phép.")
             sent = 0
             for chat in selected_ids:
                 dialog = groups[chat]
@@ -443,8 +449,10 @@ def schedule_send():
                     raise RuntimeError("Hãy đăng nhập Telegram trước khi tạo lịch.")
                 dialogs = await tg.get_dialogs(limit=500)
                 available = {str(d.id) for d in dialogs if d.is_group}
-                if any(chat not in available for chat in selected_ids):
-                    raise RuntimeError("Có nhóm không thuộc tài khoản hiện tại. Hãy tải lại danh sách.")
+                with db() as c:
+                    allowed = {str(row["chat"]) for row in c.execute("SELECT chat FROM destinations WHERE consent=1").fetchall()}
+                if any(chat not in available or chat not in allowed for chat in selected_ids):
+                    raise RuntimeError("Chỉ được lập lịch cho nhóm nằm trong danh sách bên trái đã được cho phép.")
             run_async(check_groups())
             with db() as c:
                 c.execute("""INSERT INTO scheduled_jobs
