@@ -29,7 +29,7 @@ _loop_thread = None
 _loop_ready = threading.Event()
 _loop_lock = threading.Lock()
 status = {"connected": False, "phone": "", "last_error": ""}
-DB_LOCK = threading.RLock()
+DB_LOCK = threading.RLock()\n_telegram_operation_lock = None
 
 
 def _start_event_loop():
@@ -252,11 +252,24 @@ def revoke_destination(chat, label, detail):
     return bool(changed)
 
 
+async def _run_telegram_serialized(coro):
+    """Serialize every Telethon operation to protect its SQLite session storage."""
+    global _telegram_operation_lock
+    if _telegram_operation_lock is None:
+        _telegram_operation_lock = asyncio.Lock()
+    async with _telegram_operation_lock:
+        return await coro
+
+
 def run_async(coro):
-    """Submit Telethon coroutines to the same persistent loop from any Flask thread."""
+    """Run one Telethon operation at a time on the dedicated persistent loop."""
     loop = _get_event_loop()
-    future = asyncio.run_coroutine_threadsafe(coro, loop)
-    return future.result(timeout=180)
+    future = asyncio.run_coroutine_threadsafe(_run_telegram_serialized(coro), loop)
+    try:
+        return future.result(timeout=240)
+    except TimeoutError:
+        future.cancel()
+        raise RuntimeError("Telegram phản hồi quá lâu; thao tác đã được hủy an toàn. Vui lòng thử lại sau.")
 
 
 def require_login(fn):
