@@ -67,20 +67,46 @@ def _get_event_loop():
     return _loop
 
 
+def _connect_db_with_retry():
+    # Render can briefly overlap shutdown/startup and SQLite can report a
+    # transient lock. Retry opening the database rather than failing a request.
+    last_error = None
+    for attempt in range(8):
+        try:
+            conn = sqlite3.connect(DB, timeout=120, check_same_thread=True)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout=120000")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            return conn
+        except sqlite3.OperationalError as e:
+            last_error = e
+            if "locked" not in str(e).lower() and "busy" not in str(e).lower():
+                raise
+            time.sleep(min(0.25 * (attempt + 1), 2))
+    raise last_error
+
+
 @contextmanager
 def db():
-    # Serialize all SQLite access inside this single-worker web process.
-    # Explicitly commit/rollback and close every connection to avoid stale locks.
+    # One process-wide lock plus SQLite's busy timeout protects the single
+    # SQLite file from concurrent dashboard and scheduler transactions.
     with DB_LOCK:
-        conn = sqlite3.connect(DB, timeout=60, check_same_thread=True)
+        conn = _connect_db_with_retry()
         try:
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA busy_timeout=60000")
-            conn.execute("PRAGMA synchronous=NORMAL")
             yield conn
-            conn.commit()
+            for attempt in range(8):
+                try:
+                    conn.commit()
+                    break
+                except sqlite3.OperationalError as e:
+                    if ("locked" not in str(e).lower() and "busy" not in str(e).lower()) or attempt == 7:
+                        raise
+                    time.sleep(min(0.25 * (attempt + 1), 2))
         except Exception:
-            conn.rollback()
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
             raise
         finally:
             conn.close()
@@ -89,10 +115,11 @@ def db():
 def init_db():
     # WAL allows readers to continue while a writer commits, reducing
     # 'database is locked' errors under concurrent web/scheduler activity.
-    with sqlite3.connect(DB, timeout=30) as setup:
-        setup.execute("PRAGMA busy_timeout=30000")
-        setup.execute("PRAGMA journal_mode=WAL")
-        setup.execute("PRAGMA synchronous=NORMAL")
+    with DB_LOCK:
+        with sqlite3.connect(DB, timeout=120) as setup:
+            setup.execute("PRAGMA busy_timeout=120000")
+            setup.execute("PRAGMA journal_mode=WAL")
+            setup.execute("PRAGMA synchronous=NORMAL")
     with db() as c:
         c.execute("""CREATE TABLE IF NOT EXISTS destinations(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -195,6 +222,7 @@ def scheduler_loop():
                                   (remaining, time.time() + int(job["interval_minutes"]) * 60, job["id"]))
                 record(f"Lịch #{job['id']}", "Hoàn tất lượt", f"Đã gửi đến {sent} nhóm; còn {max(remaining, 0)} lượt.")
             except Exception as e:
+                app.logger.exception("Scheduled delivery failed for job %s", job.get("id"))
                 error_text = str(e).lower()
                 retryable = isinstance(e, (RetryScheduleError, sqlite3.OperationalError, TimeoutError, ConnectionError, asyncio.TimeoutError)) or any(
                     term in error_text for term in ("database is locked", "database is busy", "connection reset", "connection lost", "timed out", "timeout", "telegram phản hồi quá lâu", "server is not responding")
@@ -687,7 +715,11 @@ def send():
         sent = run_async(task())
         flash(f"Đã gửi thông báo đến {sent}/{len(selected_ids)} nhóm bạn chọn.", "success")
     except Exception as e:
-        flash(f"Không thể gửi: {e}", "error")
+        app.logger.exception("Immediate send failed")
+        if isinstance(e, sqlite3.OperationalError) and ("locked" in str(e).lower() or "busy" in str(e).lower()):
+            flash("Cơ sở dữ liệu đang bận. Hệ thống đã thử chờ và tự xử lý; vui lòng đợi vài giây rồi thử lại. Không gửi lặp lại liên tục.", "error")
+        else:
+            flash(f"Không thể gửi: {e}", "error")
     return redirect(url_for("index"))
 
 @app.route("/schedule", methods=["POST"])
