@@ -704,6 +704,22 @@ def schedule_status():
     ])
 
 
+@app.route("/schedule/<int:job_id>/resume", methods=["POST"])
+@require_login
+def resume_schedule(job_id):
+    with db() as c:
+        job = c.execute("SELECT id,state FROM scheduled_jobs WHERE id=?", (job_id,)).fetchone()
+        if not job:
+            flash("Không tìm thấy lịch gửi.", "error")
+        elif job["state"] != "paused":
+            flash("Lịch không ở trạng thái tạm dừng.", "error")
+        else:
+            c.execute("UPDATE scheduled_jobs SET state='running',next_run=?,progress_ids=COALESCE(progress_ids,'[]') WHERE id=?",
+                      (time.time(), job_id))
+            flash("Đã bật lại lịch. Hệ thống sẽ tiếp tục từ nhóm chưa hoàn tất; nếu lỗi quyền hoặc đăng nhập còn tồn tại, lịch sẽ dừng để bảo vệ tài khoản.", "success")
+    return redirect(url_for("index"))
+
+
 @app.route("/schedule/<int:job_id>/stop", methods=["POST"])
 @require_login
 def stop_schedule(job_id):
