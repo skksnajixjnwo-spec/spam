@@ -145,7 +145,7 @@ def scheduler_loop():
                     await tg.connect()
                     if not await tg.is_user_authorized():
                         raise RuntimeError("Phiên Telegram chưa đăng nhập; lịch đã tạm dừng.")
-                    dialogs = await tg.get_dialogs(limit=500)
+                    dialogs = await tg.get_dialogs(limit=None)
                     groups = {str(d.id): d for d in dialogs if d.is_group}
                     ids = json.loads(job["target_ids"])
                     with db() as c:
@@ -251,25 +251,24 @@ def ensure_daily_capacity():
 
 
 async def inspect_send_permission(tg, dialog):
-    """Return True/False/None (allowed/denied/unknown) without sending a test message."""
+    """Check group posting rights without sending a test message."""
     try:
         permissions = await tg.get_permissions(dialog.entity, "me")
-        if getattr(permissions, "is_creator", False):
+        # Group creators and administrators can post in groups. For regular
+        # members, rely on Telegram's effective send_messages permission.
+        if getattr(permissions, "is_creator", False) or getattr(permissions, "is_admin", False):
             return True
-        if getattr(dialog.entity, "broadcast", False):
-            rights = getattr(permissions, "admin_rights", None)
-            return bool(getattr(rights, "post_messages", False)) if getattr(permissions, "is_admin", False) else False
-        if getattr(permissions, "is_admin", False):
-            rights = getattr(permissions, "admin_rights", None)
-            if rights is not None and getattr(rights, "ban_users", False) is not None:
-                # Admin status alone does not guarantee permission to post.
-                return bool(getattr(permissions, "send_messages", True))
         allowed = getattr(permissions, "send_messages", None)
         return bool(allowed) if allowed is not None else None
     except RPCError as e:
         error = str(e).lower()
-        if any(term in error for term in ("chat_write_forbidden", "user_banned_in_channel", "banned from sending messages")):
+        if any(term in error for term in (
+            "chat_write_forbidden", "user_banned_in_channel",
+            "banned from sending messages", "not participant"
+        )):
             return False
+        # An API error that does not clearly mean "cannot post" is unknown;
+        # never revoke a group's approval based on an ambiguous response.
         return None
     except Exception:
         return None
@@ -368,18 +367,31 @@ def index():
         ).fetchall()
         scheduled_jobs = c.execute("SELECT * FROM scheduled_jobs ORDER BY id DESC LIMIT 20").fetchall()
     telegram_groups = []
-    if status.get("connected"):
+    # Refresh Telegram authorization from the actual Telethon session on every
+    # dashboard load. The in-memory status flag is lost whenever Render restarts.
+    status["connected"] = False
+    if API_ID and API_HASH:
         try:
             tg = get_client()
             async def load_groups():
                 await tg.connect()
                 if not await tg.is_user_authorized():
-                    return []
-                dialogs = await tg.get_dialogs(limit=500)
-                return [{"id": str(d.id), "title": d.title or str(d.id)}
-                        for d in dialogs if d.is_group]
-            telegram_groups = run_async(load_groups())
+                    return False, [], ""
+                me = await tg.get_me()
+                dialogs = await tg.get_dialogs(limit=None)
+                groups = [{"id": str(d.id), "title": d.title or str(d.id)}
+                          for d in dialogs if d.is_group]
+                return True, groups, (me.phone or "")
+            authorized, telegram_groups, phone = run_async(load_groups())
+            status["connected"] = authorized
+            if authorized:
+                status["phone"] = phone or status.get("phone", "")
+                status["last_error"] = ""
+            else:
+                status["phone"] = ""
+                status["last_error"] = "Phiên Telegram chưa đăng nhập trên máy chủ Render."
         except Exception as e:
+            status["connected"] = False
             status["last_error"] = str(e)
     allowed_ids = {str(row["chat"]) for row in destinations}
     allowed_telegram_groups = [g for g in telegram_groups if g["id"] in allowed_ids]
@@ -496,8 +508,14 @@ def check_destination_permissions():
         async def check_all():
             await tg.connect()
             if not await tg.is_user_authorized():
-                raise RuntimeError("Hãy đăng nhập Telegram trước khi kiểm tra.")
-            dialogs = await tg.get_dialogs(limit=500)
+                status["connected"] = False
+                status["phone"] = ""
+                raise RuntimeError("Phiên Telegram trên Render chưa đăng nhập hoặc đã mất. Hãy đăng nhập Telegram lại rồi kiểm tra.")
+            me = await tg.get_me()
+            status["connected"] = True
+            status["phone"] = me.phone or status.get("phone", "")
+            status["last_error"] = ""
+            dialogs = await tg.get_dialogs(limit=None)
             groups = {str(d.id): d for d in dialogs if d.is_group}
             with db() as c:
                 rows = c.execute("SELECT chat,label FROM destinations WHERE consent=1").fetchall()
@@ -558,7 +576,7 @@ def allow_all_destinations():
             await tg.connect()
             if not await tg.is_user_authorized():
                 raise RuntimeError("Hãy đăng nhập Telegram trước.")
-            dialogs = await tg.get_dialogs(limit=500)
+            dialogs = await tg.get_dialogs(limit=None)
             return [{"id": str(d.id), "title": d.title or str(d.id)}
                     for d in dialogs if d.is_group]
         groups = run_async(load_groups())
@@ -606,7 +624,7 @@ def send():
             await tg.connect()
             if not await tg.is_user_authorized():
                 raise RuntimeError("Phiên Telegram chưa đăng nhập. Hãy xác minh tài khoản trước.")
-            dialogs = await tg.get_dialogs(limit=500)
+            dialogs = await tg.get_dialogs(limit=None)
             groups = {str(d.id): d for d in dialogs if d.is_group}
             if any(chat not in groups for chat in selected_ids):
                 raise RuntimeError("Có nhóm không thuộc danh sách nhóm hiện tại của tài khoản. Hãy tải lại trang.")
@@ -668,7 +686,7 @@ def schedule_send():
                 await tg.connect()
                 if not await tg.is_user_authorized():
                     raise RuntimeError("Hãy đăng nhập Telegram trước khi tạo lịch.")
-                dialogs = await tg.get_dialogs(limit=500)
+                dialogs = await tg.get_dialogs(limit=None)
                 available = {str(d.id) for d in dialogs if d.is_group}
                 if any(chat not in available for chat in selected_ids):
                     raise RuntimeError("Có nhóm không thuộc tài khoản hiện tại. Hãy tải lại danh sách.")
