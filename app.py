@@ -29,7 +29,8 @@ _loop_thread = None
 _loop_ready = threading.Event()
 _loop_lock = threading.Lock()
 status = {"connected": False, "phone": "", "last_error": ""}
-DB_LOCK = threading.RLock()\n_telegram_operation_lock = None
+DB_LOCK = threading.RLock()
+_telegram_operation_lock = None
 
 
 def _start_event_loop():
