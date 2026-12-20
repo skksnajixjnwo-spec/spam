@@ -37,7 +37,7 @@
 <div class="button-row"><button {% if not status.connected or not allowed_telegram_groups %}disabled{% endif %}>GỬI MỘT LẦN</button><button class="secondary" formaction="{{ url_for('schedule_send') }}" {% if not status.connected or not allowed_telegram_groups %}disabled{% endif %}>TẠO LỊCH GỬI</button></div></form></section>
 </div>
 <section class="panel logpanel"><div class="panelhead"><div><div class="eyebrow">04 / SCHEDULES</div><h2>Lịch gửi và điều khiển</h2></div></div><div class="items">
-{% for job in scheduled_jobs %}<div class="item" data-schedule-id="{{ job.id }}"><div><b>Lịch #{{ job.id }} · <span class="schedule-state">{{ 'ĐANG CHẠY' if job.state == 'running' else ('HOÀN TẤT' if job.state == 'completed' else ('TẠM DỪNG' if job.state == 'paused' else 'ĐÃ DỪNG')) }}</span></b><small>Còn <span class="schedule-remaining">{{ job.remaining }}</span> lượt · mỗi {{ job.interval_minutes }} phút · {{ job.message[:90] }}</small></div>{% if job.state == 'running' %}<form method="post" action="{{ url_for('stop_schedule', job_id=job.id) }}"><button class="remove">DỪNG NGAY</button></form>{% endif %}</div>{% else %}<p class="hint">Chưa có lịch gửi nào.</p>{% endfor %}</div></section>
+{% for job in scheduled_jobs %}<div class="item" data-schedule-id="{{ job.id }}"><div><b>Lịch #{{ job.id }} · <span class="schedule-state">{{ 'ĐANG CHẠY' if job.state == 'running' else ('HOÀN TẤT' if job.state == 'completed' else ('TẠM DỪNG' if job.state == 'paused' else 'ĐÃ DỪNG')) }}</span></b><small>Còn <span class="schedule-remaining">{{ job.remaining }}</span> lượt · mỗi {{ job.interval_minutes }} phút · {{ job.message[:90] }}</small></div>{% if job.state == 'running' %}<form class="stop-form" method="post" action="{{ url_for('stop_schedule', job_id=job.id) }}"><button class="remove">DỪNG NGAY</button></form>{% elif job.state == 'paused' %}<form class="resume-form" method="post" action="{{ url_for('resume_schedule', job_id=job.id) }}"><button class="secondary">TIẾP TỤC LỊCH</button></form>{% endif %}</div>{% else %}<p class="hint">Chưa có lịch gửi nào.</p>{% endfor %}</div></section>
 <section class="panel logpanel"><div class="panelhead"><div><div class="eyebrow">05 / SUCCESS</div><h2>Lịch sử gửi thành công</h2></div><span class="chip">{{ success_logs|length }} MỤC</span></div><div class="items">{% for l in success_logs %}<div class="item"><div><b>{{ l.chat }} · {{ l.result }}</b><small>{{ l.detail }}</small></div><time>{{ l.created_at }}</time></div>{% else %}<p class="hint">Chưa có tin nhắn gửi thành công.</p>{% endfor %}</div></section>
 <section class="panel logpanel"><div class="panelhead"><div><div class="eyebrow">06 / ERRORS</div><h2>Lịch sử gửi lỗi</h2></div><span class="chip">{{ error_logs|length }} MỤC</span></div><div class="items">{% for l in error_logs %}<div class="item"><div><b>{{ l.chat }} · {{ l.result }}</b><small>{{ l.detail }}</small></div><time>{{ l.created_at }}</time></div>{% else %}<p class="hint">Chưa có lỗi gửi nào.</p>{% endfor %}</div></section>
 <script>
@@ -66,7 +66,7 @@ async function refreshScheduleStatus() {
         state.textContent = labels[job.state] || job.state.toUpperCase();
       }
       if (job.state !== 'running') {
-        const stopForm = row.querySelector('form');
+        const stopForm = row.querySelector('.stop-form');
         if (stopForm) stopForm.remove();
       }
     });
