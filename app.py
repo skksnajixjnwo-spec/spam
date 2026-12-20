@@ -8,6 +8,7 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from functools import wraps
+from contextlib import contextmanager
 
 from flask import Flask, render_template, request, redirect, url_for, flash, session, jsonify
 from telethon import TelegramClient
@@ -28,6 +29,7 @@ _loop_thread = None
 _loop_ready = threading.Event()
 _loop_lock = threading.Lock()
 status = {"connected": False, "phone": "", "last_error": ""}
+DB_LOCK = threading.RLock()
 
 
 def _start_event_loop():
@@ -56,13 +58,23 @@ def _get_event_loop():
     return _loop
 
 
+@contextmanager
 def db():
-    # Wait for concurrent SQLite writers instead of failing immediately.
-    conn = sqlite3.connect(DB, timeout=30, check_same_thread=True)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=30000")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    return conn
+    # Serialize all SQLite access inside this single-worker web process.
+    # Explicitly commit/rollback and close every connection to avoid stale locks.
+    with DB_LOCK:
+        conn = sqlite3.connect(DB, timeout=60, check_same_thread=True)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout=60000")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
 
 def init_db():
