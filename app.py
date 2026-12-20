@@ -5,12 +5,13 @@ import sqlite3
 import re
 import json
 import time
+import secrets
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from functools import wraps
 from contextlib import contextmanager
 
-from flask import Flask, render_template, request, redirect, url_for, flash, session, jsonify
+from flask import Flask, render_template, request, redirect, url_for, flash, session, jsonify, abort
 from telethon import TelegramClient
 from telethon.errors import SessionPasswordNeededError, FloodWaitError, RPCError, PhoneCodeExpiredError
 
@@ -22,6 +23,7 @@ DB = os.environ.get("DATABASE_PATH", "app.db")
 
 app = Flask(__name__)
 app.secret_key = APP_SECRET
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SECURE=True, SESSION_COOKIE_SAMESITE='Lax')
 client = None
 client_lock = threading.Lock()
 _loop = None
@@ -316,6 +318,22 @@ def run_async(coro):
         raise RuntimeError("Telegram phản hồi quá lâu; thao tác đã được hủy an toàn. Vui lòng thử lại sau.")
 
 
+@app.before_request
+def protect_csrf():
+    if request.method == "POST":
+        expected = session.get("_csrf_token", "")
+        supplied = request.form.get("_csrf_token", "") or request.headers.get("X-CSRF-Token", "")
+        if not expected or not supplied or not secrets.compare_digest(expected, supplied):
+            abort(400, description="Yêu cầu không hợp lệ hoặc đã hết phiên. Hãy tải lại trang rồi thử lại.")
+
+
+@app.context_processor
+def inject_csrf_token():
+    if "_csrf_token" not in session:
+        session["_csrf_token"] = secrets.token_urlsafe(32)
+    return {"csrf_token": session["_csrf_token"]}
+
+
 def require_login(fn):
     @wraps(fn)
     def wrapper(*args, **kwargs):
@@ -352,6 +370,7 @@ def login():
         if not expected:
             flash("Chưa cấu hình DASHBOARD_PASSWORD trong Environment Variables.", "error")
         elif request.form.get("password") == expected:
+            session.clear()
             session["web_login"] = True
             return redirect(url_for("index"))
         else:
@@ -359,7 +378,7 @@ def login():
     return render_template("login.html")
 
 
-@app.route("/logout")
+@app.route("/logout", methods=["POST"])
 def logout():
     session.clear()
     return redirect(url_for("login"))
@@ -374,7 +393,7 @@ def index():
             "SELECT * FROM logs WHERE result IN ('Đã gửi','Đã gửi theo lịch') ORDER BY id DESC LIMIT 50"
         ).fetchall()
         error_logs = c.execute(
-            "SELECT * FROM logs WHERE result IN ('Lỗi','Tạm dừng','Tạm dừng lịch','Đã tạm dừng') ORDER BY id DESC LIMIT 50"
+            "SELECT * FROM logs WHERE result IN ('Lỗi','Tạm dừng','Tạm dừng lịch','Đã tạm dừng','Đã thu hồi quyền gửi','Chờ Telegram cho phép tiếp tục','Sẽ tự thử lại','Đã tạm dừng - cần xử lý') ORDER BY id DESC LIMIT 50"
         ).fetchall()
         scheduled_jobs = c.execute("SELECT * FROM scheduled_jobs ORDER BY id DESC LIMIT 20").fetchall()
     telegram_groups = []
