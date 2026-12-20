@@ -33,6 +33,12 @@ DB_LOCK = threading.RLock()
 _telegram_operation_lock = None
 
 
+class RetryScheduleError(Exception):
+    def __init__(self, message, retry_after):
+        super().__init__(message)
+        self.retry_after = max(1, int(retry_after))
+
+
 def _start_event_loop():
     """Run one persistent asyncio loop for Telethon in a dedicated thread."""
     global _loop
@@ -110,6 +116,9 @@ def init_db():
             state TEXT NOT NULL DEFAULT 'running',
             created_at TEXT NOT NULL
         )""")
+        columns = {row["name"] for row in c.execute("PRAGMA table_info(scheduled_jobs)").fetchall()}
+        if "progress_ids" not in columns:
+            c.execute("ALTER TABLE scheduled_jobs ADD COLUMN progress_ids TEXT NOT NULL DEFAULT '[]'")
 
 # Gunicorn imports this module instead of running it as __main__.
 # Initialize the SQLite schema during application startup so routes never
@@ -146,7 +155,10 @@ def scheduler_loop():
                     if not ids or any(chat not in groups or chat not in allowed for chat in ids):
                         raise RuntimeError("Có nhóm chưa được cho phép nhận tin hoặc không còn trong tài khoản; lịch đã tạm dừng.")
                     sent = 0
+                    completed_ids = set(json.loads(job["progress_ids"] or "[]"))
                     for chat in ids:
+                        if chat in completed_ids:
+                            continue
                         with db() as c:
                             state = c.execute("SELECT state FROM scheduled_jobs WHERE id=?", (job["id"],)).fetchone()
                         if not state or state["state"] != "running":
@@ -155,31 +167,46 @@ def scheduler_loop():
                         dialog = groups[chat]
                         try:
                             await tg.send_message(dialog.entity, job["message"])
+                            completed_ids.add(chat)
+                            with db() as c:
+                                c.execute("UPDATE scheduled_jobs SET progress_ids=? WHERE id=? AND state='running'",
+                                          (json.dumps(sorted(completed_ids)), job["id"]))
                             record(dialog.title or chat, "Đã gửi theo lịch", f"Lịch #{job['id']}")
                             sent += 1
                         except FloodWaitError as e:
-                            record(dialog.title or chat, "Tạm dừng lịch", f"Telegram yêu cầu chờ {e.seconds} giây.")
-                            raise RuntimeError(f"Telegram yêu cầu chờ {e.seconds} giây; lịch đã tạm dừng.")
+                            record(dialog.title or chat, "Chờ Telegram cho phép tiếp tục", f"Telegram yêu cầu chờ {e.seconds} giây.")
+                            raise RetryScheduleError(f"Telegram yêu cầu chờ {e.seconds} giây; lịch sẽ tự tiếp tục sau thời gian chờ.", e.seconds)
                         except RPCError as e:
                             error_text = str(e).lower()
                             if any(term in error_text for term in ("banned from sending messages in supergroups/channels", "chat_write_forbidden", "user_banned_in_channel", "you can't write in this chat")):
                                 revoke_destination(chat, dialog.title or chat, "Telegram từ chối quyền gửi; website tự bỏ quyền cho phép nhóm này.")
-                                raise RuntimeError(f"Telegram không cho phép gửi trong nhóm {dialog.title or chat}; đã tự bỏ quyền nhóm và tạm dừng lịch.")
+                                raise RuntimeError(f"Telegram không cho phép gửi trong nhóm {dialog.title or chat}; đã tự bỏ quyền nhóm.")
                             raise
                     return sent
                 sent = run_async(deliver_batch())
                 with db() as c:
                     remaining = int(job["remaining"]) - 1
                     if remaining <= 0:
-                        c.execute("UPDATE scheduled_jobs SET remaining=0,state='completed' WHERE id=?", (job["id"],))
+                        c.execute("UPDATE scheduled_jobs SET remaining=0,state='completed',progress_ids='[]' WHERE id=?", (job["id"],))
                     else:
-                        c.execute("UPDATE scheduled_jobs SET remaining=?,next_run=? WHERE id=?",
+                        c.execute("UPDATE scheduled_jobs SET remaining=?,next_run=?,progress_ids='[]' WHERE id=?",
                                   (remaining, time.time() + int(job["interval_minutes"]) * 60, job["id"]))
                 record(f"Lịch #{job['id']}", "Hoàn tất lượt", f"Đã gửi đến {sent} nhóm; còn {max(remaining, 0)} lượt.")
             except Exception as e:
-                with db() as c:
-                    c.execute("UPDATE scheduled_jobs SET state='paused' WHERE id=? AND state='running'", (job["id"],))
-                record(f"Lịch #{job['id']}", "Đã tạm dừng", str(e))
+                error_text = str(e).lower()
+                retryable = isinstance(e, (RetryScheduleError, sqlite3.OperationalError, TimeoutError, ConnectionError, asyncio.TimeoutError)) or any(
+                    term in error_text for term in ("database is locked", "database is busy", "connection reset", "connection lost", "timed out", "timeout", "telegram phản hồi quá lâu", "server is not responding")
+                )
+                if retryable:
+                    delay = e.retry_after if isinstance(e, RetryScheduleError) else max(180, int(job["interval_minutes"]) * 60)
+                    with db() as c:
+                        c.execute("UPDATE scheduled_jobs SET state='running',next_run=? WHERE id=? AND state='running'",
+                                  (time.time() + delay, job["id"]))
+                    record(f"Lịch #{job['id']}", "Sẽ tự thử lại", f"{e}. Thử lại sau {delay} giây; lượt chưa hoàn tất vẫn được giữ nguyên.")
+                else:
+                    with db() as c:
+                        c.execute("UPDATE scheduled_jobs SET state='paused' WHERE id=? AND state='running'", (job["id"],))
+                    record(f"Lịch #{job['id']}", "Đã tạm dừng - cần xử lý", str(e))
         except Exception:
             time.sleep(10)
 
