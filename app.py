@@ -251,24 +251,35 @@ def ensure_daily_capacity():
 
 
 async def inspect_send_permission(tg, dialog):
-    """Check group posting rights without sending a test message."""
+    """Return False only for a definite Telegram posting/access restriction."""
     try:
         permissions = await tg.get_permissions(dialog.entity, "me")
-        # Group creators and administrators can post in groups. For regular
-        # members, rely on Telegram's effective send_messages permission.
-        if getattr(permissions, "is_creator", False) or getattr(permissions, "is_admin", False):
+        if getattr(permissions, "is_creator", False):
+            return True
+        if getattr(dialog.entity, "broadcast", False):
+            rights = getattr(permissions, "admin_rights", None)
+            return bool(getattr(rights, "post_messages", False)) if getattr(permissions, "is_admin", False) else False
+        if getattr(permissions, "is_admin", False):
             return True
         allowed = getattr(permissions, "send_messages", None)
         return bool(allowed) if allowed is not None else None
     except RPCError as e:
         error = str(e).lower()
-        if any(term in error for term in (
-            "chat_write_forbidden", "user_banned_in_channel",
-            "banned from sending messages", "not participant"
-        )):
+        denied_terms = (
+            "chat_write_forbidden",
+            "chat_send_plain_forbidden",
+            "chat_send_media_forbidden",
+            "user_banned_in_channel",
+            "banned from sending messages",
+            "not participant",
+            "user_not_participant",
+            "channel_private",
+            "chat_restricted",
+        )
+        if any(term in error for term in denied_terms):
             return False
-        # An API error that does not clearly mean "cannot post" is unknown;
-        # never revoke a group's approval based on an ambiguous response.
+        # Flood waits, network failures, and temporary Telegram/API errors
+        # are not proof of lost posting rights; keep the approval unchanged.
         return None
     except Exception:
         return None
