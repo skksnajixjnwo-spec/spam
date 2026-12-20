@@ -5,7 +5,7 @@ import sqlite3
 import re
 import json
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from functools import wraps
 from contextlib import contextmanager
@@ -240,7 +240,13 @@ def daily_sent_count():
 
 def ensure_daily_capacity():
     if daily_sent_count() >= 1000:
-        raise RuntimeError("Đã đạt giới hạn 1.000 tin nhắn trong 24 giờ. Lịch sẽ tạm dừng.")
+        now = datetime.now(VN_TZ)
+        next_midnight = (now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1))
+        wait_seconds = max(1, int((next_midnight - now).total_seconds()) + 5)
+        raise RetryScheduleError(
+            "Đã đạt giới hạn 1.000 tin nhắn hôm nay; lịch sẽ tự tiếp tục sau khi bộ đếm đặt lại lúc 00:00 giờ Việt Nam.",
+            wait_seconds,
+        )
 
 
 
